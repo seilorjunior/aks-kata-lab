@@ -63,13 +63,25 @@ def load_benchmark(results, mode):
     api = [float(row["Seconds"]) for row in rows]
     client = [float(row["ClientSeconds"]) for row in rows] if "ClientSeconds" in rows[0] else []
     return {"mode": mode, "file": path.name, "api": api, "client": client, "api_stats": stats(api),
-            "client_stats": stats(client), "node_image": rows[0].get("NodeImage", "")}
+            "client_stats": stats(client), "node_image": rows[0].get("NodeImage", ""), "harness": rows[0].get("Harness", "")}
+
+
+EXPERIMENT_STEMS = ("security", "blast-radius", "concurrency", "memory", "cold-repeat", "capacity", "agent-loop")
+
+
+def load_experiments(results):
+    found = {}
+    for stem in EXPERIMENT_STEMS:
+        path = newest(results, f"{stem}-*.json")
+        if path is not None:
+            found[stem] = read_json(path)
+    return found
 
 
 def load_data(root):
     results = root / "results"
     data = {"state": None, "smoke": None, "smoke_dir": None, "bench": {}, "scenarios": {}, "scenarios_dir": None,
-            "coding": None, "svg": None}
+            "coding": None, "svg": None, "experiments": load_experiments(results)}
     state_file = root / ".lab" / "state.json"
     if state_file.is_file():
         data["state"] = read_json(state_file)
@@ -210,11 +222,97 @@ def render_scenarios(data, verdicts):
     return f'<div class="grid-wide">{"".join(cards)}</div>'
 
 
+def render_experiments(data):
+    found = data["experiments"]
+    parts = []
+    if "security" in found:
+        report = found["security"]
+        rows = "".join(
+            f'<tr><td>{esc(c["name"])}</td><td>{badge("PASS" if c["passed"] else ("INFO" if c.get("informational") else "FAIL"))}</td>'
+            f'<td>{esc(c["detail"])}</td></tr>' for c in report["checks"])
+        control = report.get("workspace_control_runc")
+        note = (f'<p class="meta">Control: in a normal runc pod the same workspace check says: {esc(control["detail"])}. '
+                'The pod memory limit, not the volume sizeLimit, is the hard bound inside a Kata guest.</p>') if control else ""
+        parts.append('<section><h2>Sandbox policy: does it actually hold?</h2>'
+                     '<table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead>'
+                     f'<tbody>{rows}</tbody></table>{note}</section>')
+    if "blast-radius" in found:
+        report = found["blast-radius"]
+
+        def side(title, item):
+            if not item:
+                return (f'<div class="kernel"><div class="kpi-label">{esc(title)}</div>'
+                        f'<code>could not run: {esc(report.get("kata_error", ""))}</code></div>')
+            names = ", ".join(f'{d["name"]} ({d["filesystem"]})' for d in item.get("devices", []) if d["readable"]) or "none"
+            return (f'<div class="kernel"><div class="kpi-label">{esc(title)}</div>'
+                    f'<p><b>Readable disk partitions:</b> {esc(names)}</p>'
+                    f'<p><b>Metadata service:</b> {esc(item.get("metadata_service", ""))}</p>'
+                    f'<p><b>Kernel:</b> <code>{esc(item.get("kernel", ""))}</code></p></div>')
+        parts.append('<section><h2>Blast radius: the same privileged pod, two runtimes</h2><div class="grid-2">'
+                     + side("Privileged normal pod (runc)", report.get("runc")) + side("Privileged Kata v2 pod", report.get("kata"))
+                     + f'</div><p class="headline">{esc(report["verdict"])}</p>'
+                     '<p class="meta">Run in a separate, deliberately weakened namespace. Only the first 2 KiB of each partition was read '
+                     'to recognize the filesystem. Kata does not block the cloud metadata service by itself; the network policy does.</p></section>')
+    if "concurrency" in found:
+        r = found["concurrency"]
+        node = r["node"]
+        rows = [{"metric": "Pods requested", "value": r["requested"]}, {"metric": "Ready", "value": r["ready"]},
+                {"metric": "Not schedulable", "value": r["not_ready"]},
+                {"metric": "Predicted capacity", "value": f'{r["predicted_max_pods"]} pods (per pod {r["per_pod_cpu_m"]} m CPU, '
+                                                          f'{r["per_pod_memory_mib"]} MiB incl. RuntimeClass overhead)'},
+                {"metric": "Node allocatable", "value": f'{node["allocatable_cpu_m"]} m CPU, {node["allocatable_memory_mib"]} MiB'},
+                {"metric": "Requested by other pods", "value": f'{node["other_requests_cpu_m"]} m CPU, {node["other_requests_memory_mib"]} MiB'}]
+        if r.get("seconds_to_ready"):
+            rows.append({"metric": "Start time of Ready pods", "value": f'median {r["seconds_to_ready"]["median"]} s, max {r["seconds_to_ready"]["max"]} s'})
+        reasons = "".join(f'<li>{esc(x["pod"])}: {esc(x["reason"][:160])}</li>' for x in r["not_ready_reasons"][:3])
+        parts.append('<section><h2>Density and concurrency</h2>' + table(rows, ["metric", "value"])
+                     + (f'<ul class="violations">{reasons}</ul>' if reasons else "")
+                     + '<p class="meta">Each guest requests 1 CPU and 2 GiB, so CPU, not memory, limits a 4-vCPU node.</p></section>')
+    if "memory" in found:
+        rows = [{"runtime": x["name"], "RuntimeClass": x["runtime_class"], "overhead (MiB)": x["overhead"]["memory_mib"],
+                 "per idle pod (MiB)": x.get("per_pod_mib", "n/a"), "status": x["status"]} for x in found["memory"]["runtimes"]]
+        parts.append('<section><h2>Memory per idle pod</h2>'
+                     + table(rows, ["runtime", "RuntimeClass", "overhead (MiB)", "per idle pod (MiB)", "status"])
+                     + '<p class="meta">Node working set from metrics-server before and after idle pods; one node, about 15 s resolution. '
+                       'RuntimeClass overhead is scheduler accounting, not measured RAM.</p></section>')
+    if "cold-repeat" in found:
+        rows = [{"fresh pool": x["repeat"], "node image": x["node_image"], "pool ready (s)": x["pool_ready_seconds"],
+                 "median (s)": x["stats"]["median"], "p95 (s)": x["stats"]["p95"], "max (s)": x["stats"]["max"],
+                 "samples": x["stats"]["n"]} for x in found["cold-repeat"]["repeats"]]
+        parts.append('<section><h2>Cold starts on fresh node pools</h2>'
+                     + table(rows, ["fresh pool", "node image", "pool ready (s)", "median (s)", "p95 (s)", "max (s)", "samples"])
+                     + '<p class="meta">Each row is a new temporary Kata pool that no template ever touched; the pool was deleted afterwards.</p></section>')
+    if "capacity" in found:
+        rows = []
+        for x in found["capacity"]["regions"]:
+            price = f'{x["usd_per_node_hour"]:.4f}' if x.get("usd_per_node_hour") else "n/a"
+            rows.append({"region": x["region"], "usable": "yes" if x["ok"] else "no", "free vCPU (family/region)":
+                         f'{x.get("family_vcpus_free", "-")}/{x.get("regional_vcpus_free", "-")}',
+                         "Kubernetes": x.get("newest_stable_kubernetes", "-"), "USD per node-hour": price, "note": x["reason"]})
+        parts.append('<section><h2>Region capacity</h2>'
+                     + table(rows, ["region", "usable", "free vCPU (family/region)", "Kubernetes", "USD per node-hour", "note"])
+                     + '<p class="meta">Public retail list prices; disks, load balancer and egress also bill. Kata v2 node-image rollout per region '
+                       'is not queryable: check releases.aks.azure.com/AzureLinux.</p></section>')
+    if "agent-loop" in found:
+        report = found["agent-loop"]
+        rows = "".join(f'<tr><td>{esc(t["task"])}</td><td>{badge(t["verdict"])}</td><td>{esc(t["detail"])}</td></tr>'
+                       for t in report["tasks"])
+        scripted = ('<p class="caution">The provider is a scripted stub that deliberately obeys the injected instruction. '
+                    'It demonstrates containment of hostile generated code, not any model\'s behavior.</p>') if report.get("scripted") else ""
+        parts.append(f'<section><h2>Agent in the loop: generated code in a microVM</h2><p class="meta">Provider: {esc(report["provider"])}</p>'
+                     f'{scripted}<table><thead><tr><th>Task</th><th>Verdict</th><th>Detail</th></tr></thead><tbody>{rows}</tbody></table></section>')
+    missing = [s for s in EXPERIMENT_STEMS if s not in found]
+    if missing:
+        parts.append(f'<p class="meta">Experiments not run yet: {esc(", ".join(missing))}.</p>')
+    return "".join(parts)
+
+
 def build(data):
     smoke = data["smoke"]
     steps = smoke["steps"] if smoke else []
     verdicts = {s["step"].split(": ", 1)[1]: s["result"] for s in steps if s["step"].startswith("scenario: ")}
-    passed = sum(1 for s in steps if s["result"] == "PASS")
+    counted = [s for s in steps if s["result"] != "INFO"]
+    passed = sum(1 for s in counted if s["result"] == "PASS")
     isolation = next((s for s in steps if s["step"] == "isolation"), None)
     kernels = re.search(r"host kernel: (.+?);\s*guest kernel: (.+)$", isolation["detail"]) if isolation else None
     cold, template = data["bench"].get("cold"), data["bench"].get("template")
@@ -226,7 +324,8 @@ def build(data):
     kpis = []
     if smoke:
         ok = smoke["passed"]
-        kpis.append(card("Smoke test", "PASSED" if ok else "FAILED", f"{passed} of {len(steps)} checks passed",
+        kpis.append(card("Smoke test", "PASSED" if ok else "FAILED", f"{passed} of {len(counted)} checks passed"
+                         + (f" · {len(steps) - len(counted)} informational" if len(steps) != len(counted) else ""),
                          "good" if ok else "bad"))
     else:
         kpis.append(card("Smoke test", "not run", "run the Smoke action"))
@@ -242,8 +341,14 @@ def build(data):
         kpis.append(card("Template start (median)", f'{template["api_stats"]["median"]:.2f} s',
                          f'{template["api_stats"]["n"]} samples'))
     if cold and template and cold["api_stats"] and template["api_stats"]:
-        kpis.append(card("Median change", percent_change(cold["api_stats"]["median"], template["api_stats"]["median"]),
-                         "cold → template (API timestamps)", "good"))
+        change = percent_change(cold["api_stats"]["median"], template["api_stats"]["median"])
+        note, css = "cold → template (API timestamps)", "good"
+        repeats = data["experiments"].get("cold-repeat", {}).get("repeats", [])
+        medians = [r["stats"]["median"] for r in repeats]
+        if len(medians) >= 2 and min(medians) <= template["api_stats"]["median"] <= max(medians):
+            note = (f"within the fresh-pool spread ({min(medians):g}-{max(medians):g} s): not a proven speed-up")
+            css = ""
+        kpis.append(card("Median change", change, note, css))
 
     if steps:
         run_time = re.sub(r"[.][0-9]+", "", str(smoke.get("generated_utc", "")))
@@ -273,15 +378,16 @@ def build(data):
             bench_rows.append({"mode": item["mode"], "samples": s["n"], "mean": f'{s["mean"]:.2f}',
                                "median": f'{s["median"]:.2f}', "p95": f'{s["p95"]:.2f}', "min": f'{s["min"]:.2f}',
                                "max": f'{s["max"]:.2f}', "client median": f'{c["median"]:.2f}' if c else "n/a",
-                               "file": item["file"]})
+                               "harness": item["harness"] or "unknown", "file": item["file"]})
     api_series = {m["mode"]: m["api"] for m in (cold, template) if m}
     client_series = {m["mode"]: m["client"] for m in (cold, template) if m and m["client"]}
     if api_series:
         charts = (f'<div class="grid-2"><div class="chart">{strip_chart(api_series, "Pod start: API timestamps", "seconds")}</div>'
                   f'<div class="chart">{strip_chart(client_series, "Pod start: client observed", "seconds") if client_series else ""}</div></div>'
-                  + table(bench_rows, ["mode", "samples", "mean", "median", "p95", "min", "max", "client median", "file"])
+                  + table(bench_rows, ["mode", "samples", "mean", "median", "p95", "min", "max", "client median", "harness", "file"])
                   + '<p class="meta">API timestamps have about one-second resolution, so a 2 s versus 1 s result is coarse. '
-                    'Client-observed time includes kubectl overhead in both modes. One node, image-cache-warm, sequential. '
+                    'Client-observed time includes kubectl overhead and is comparable only between runs from the same harness (script). '
+                    'One node, image-cache-warm, sequential. '
                     'The 42% and 29% figures in the source article are workload-specific, not thresholds.</p>')
         if any(m and m["api_stats"]["n"] < 20 for m in (cold, template)):
             charts += '<p class="caution">Fewer than 20 samples in a mode: treat the comparison as indicative.</p>'
@@ -344,6 +450,7 @@ footer {{ text-align:center; color:var(--muted); font-size:12.5px; padding-botto
 <div class="kpis">{"".join(kpis)}</div>
 <section><h2>Smoke test steps</h2>{smoke_table}</section>
 <section><h2>Isolation</h2>{isolation_html}</section>
+{render_experiments(data)}
 <section><h2>Five practical workloads</h2>{render_scenarios(data, verdicts)}
 <p class="meta">Deterministic Python tools on synthetic fixtures, executed in a fresh Kata v2 pod each. No LLM, no live integrations. {esc(data["scenarios_dir"] or "")}</p></section>
 <section><h2>Coding warm-up</h2>{coding_html}</section>

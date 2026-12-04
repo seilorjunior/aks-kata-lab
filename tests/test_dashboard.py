@@ -1,10 +1,14 @@
+import contextlib
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,6 +90,34 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("No smoke results yet", page)
         self.assertIn("No benchmark CSVs found yet", page)
         self.assertIn("No local lab state found", page)
+        self.assertIn("Experiments not run yet: security, blast-radius", page)
+
+    def test_every_experiment_result_gets_a_section(self):
+        sys.path.insert(0, str(ROOT / "demo"))
+        import experiments
+        from fake_tools import FakeRunner
+        env = {"LAB_FAKE_TOOLS": "1", "LAB_FAKE_PRICES": "1", "LAB_FAKE_SECURITY_FAIL": "workspace-size-bounded"}
+        with tempfile.TemporaryDirectory(prefix="kata-dashboard-") as directory, mock.patch.dict(os.environ, env):
+            root = Path(directory)
+            common = ["--kubeconfig", "k", "--node", "n", "--results", str(root / "results"), "--resource-group", "rg",
+                      "--cluster", "c", "--subscription", "s"]
+            runs = [["security"], ["blast-radius"], ["concurrency", "--parallel", "6", "--timeout", "0"],
+                    ["memory", "--parallel", "2", "--settle", "0", "--sample-interval", "0"],
+                    ["cold-repeat", "--iterations", "3", "--repeats", "2"], ["capacity", "--regions", "eastus2,nowhere"], ["agent-loop"]]
+            for run in runs:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(experiments.main([run[0], *common, *run[1:]], runner=FakeRunner()), 0, run)
+            (root / "results" / "template-20261204-000000-000.csv").write_text(
+                "Mode,Iteration,Node,CreatedUtc,ReadyUtc,Seconds,ClientSeconds,NodeImage,ImageID,Harness\n"
+                + "".join(f"template,{i},n,a,b,2,0.5,AKSAzureLinux-V3gen2-202611.13.0,id,bash\n" for i in (1, 2, 3)))
+            page = build_page(root)
+        for expected in ("Sandbox policy: does it actually hold?", "badge neutral", "Blast radius: the same privileged pod",
+                         "DEMONSTRATED", "Density and concurrency", "Predicted capacity", "Memory per idle pod", "kata-v1",
+                         "Cold starts on fresh node pools", "Region capacity", "VM size not offered",
+                         "Agent in the loop", "scripted stub", "within the fresh-pool spread", "not a proven speed-up"):
+            self.assertIn(expected, page)
+        self.assertNotIn("Experiments not run yet", page)
+        self.assertNotIn("<script", page)
 
     def test_failed_smoke_is_reported_as_failed(self):
         with tempfile.TemporaryDirectory(prefix="kata-dashboard-") as directory:

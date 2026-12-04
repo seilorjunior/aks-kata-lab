@@ -15,6 +15,12 @@ yes=false
 dry_run=false
 check=false
 include_template=false
+parallel=0
+regions=''
+repeats=1
+provider=stub
+# LAB_ASSUME_YES=1 approves every prompt for unattended CI; never set it on a machine you use for anything else.
+[[ "${LAB_ASSUME_YES:-}" != 1 ]] || yes=true
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
@@ -22,11 +28,14 @@ usage() {
 Usage: bash scripts/bash/lab.sh ACTION [OPTIONS]
 Actions: preflight, deploy, configure, verify, run-demo, run-scenarios,
          benchmark, compare, status, subscriptions, smoke, dashboard,
-         initialize-template, cleanup
+         security, blast-radius, concurrency, memory, cold-repeat, capacity, agent-loop,
+         stop, start, initialize-template, cleanup
 azd hooks: prepare-provision, guard-down, finalize-cleanup
 Options: --scenario all|invoice-reconciliation|incident-triage|sales-analysis|
                     ticket-routing|change-validation
          --mode auto|cold|template  --iterations 3..100 (default 30)
+         --parallel N (concurrency, memory) --repeats 1..5 (cold-repeat)
+         --regions a,b,c (capacity) --provider stub|openai (agent-loop)
          --check (run-scenarios/run-demo: compare results with demo/expected.json)
          --include-template (smoke: also run the privileged template step)
          --filter TEXT (subscriptions: part of a subscription name)
@@ -36,13 +45,17 @@ HELP
 }
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --mode|--iterations|--scenario|--filter)
+        --mode|--iterations|--scenario|--filter|--parallel|--regions|--repeats|--provider)
             [[ $# -ge 2 ]] || die "Missing value for $1"
             case "$1" in
                 --mode) mode="$2" ;;
                 --iterations) iterations="$2" ;;
                 --scenario) scenario="$2" ;;
                 --filter) filter="$2" ;;
+                --parallel) parallel="$2" ;;
+                --regions) regions="$2" ;;
+                --repeats) repeats="$2" ;;
+                --provider) provider="$2" ;;
             esac
             shift 2 ;;
         --yes) yes=true; shift ;;
@@ -54,9 +67,12 @@ while [[ $# -gt 0 ]]; do
 done
 case "$action" in
     help|--help|-h) usage; exit 0 ;;
-    preflight|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
+    preflight|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|blast-radius|concurrency|memory|cold-repeat|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
     *) die "Unknown action: $action" ;;
 esac
+[[ "$provider" == stub || "$provider" == openai ]] || die 'Provider must be stub or openai.'
+[[ "$repeats" =~ ^[1-5]$ ]] || die 'Repeats must be 1..5.'
+[[ "$parallel" =~ ^([0-9]|[1-4][0-9]|50)$ ]] || die 'Parallel must be 0..50.'
 [[ "$mode" == auto || "$mode" == cold || "$mode" == template ]] || die 'Mode must be auto, cold, or template.'
 [[ "$iterations" =~ ^([3-9]|[1-9][0-9]|100)$ ]] || die 'Iterations must be 3..100.'
 case "$scenario" in
@@ -76,6 +92,7 @@ required_tools=(az azd kubectl jq python3)
 case "$action" in
     compare|dashboard) required_tools=(jq python3) ;;
     subscriptions) required_tools=(az jq) ;;
+    capacity) required_tools=(az jq python3) ;;
 esac
 for tool in "${required_tools[@]}"; do
     command -v "$tool" >/dev/null || die "Install $tool before running this action."
@@ -255,6 +272,14 @@ smoke_step() {
     shift
     bash "${BASH_SOURCE[0]}" "$@" --yes > "$smoke_dir/$name.log" 2>&1
 }
+run_experiment() {
+    local name="$1"
+    shift
+    python3 -B "$root/demo/experiments.py" "$name" --kubeconfig "$kubeconfig" --namespace "$namespace" \
+        --results "$root/results" --manifests "$root/manifests" --pool "$pool" --vm-size "$vm_size" \
+        --node "${node:-}" --subscription "$subscription" --resource-group "$resource_group" \
+        --cluster "$cluster" --location "$location" "$@"
+}
 add_row() {
     smoke_rows+=("$1"$'\t'"$2"$'\t'"$3")
     [[ "$2" != FAIL ]] || smoke_failed=true
@@ -282,19 +307,19 @@ def latest(mode):
     with files[-1].open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     return {"mode": mode, "file": files[-1].name, "api": stats(rows, "Seconds"),
-            "client": stats(rows, "ClientSeconds"), "node": rows[0]["NodeImage"]}
+            "client": stats(rows, "ClientSeconds"), "node": rows[0]["NodeImage"], "harness": rows[0].get("Harness", "")}
 
 
 cold, template = latest("cold"), latest("template")
 if cold is None and template is None:
     sys.exit("No benchmark results found. Run benchmark first.")
-print(f'{"Mode":<9}{"Samples":>8}{"Mean":>8}{"Median":>8}{"P95":>8}{"Min":>8}{"Max":>8}{"ClientMedian":>14}  File')
+print(f'{"Mode":<9}{"Samples":>8}{"Mean":>8}{"Median":>8}{"P95":>8}{"Min":>8}{"Max":>8}{"ClientMedian":>14}  {"Harness":<10}File')
 for item in (cold, template):
     if item:
         api, client = item["api"], item["client"]
         client_median = f'{client["median"]:.2f}' if client else "n/a"
         print(f'{item["mode"]:<9}{api["n"]:>8}{api["mean"]:>8.2f}{api["median"]:>8.2f}{api["p95"]:>8.2f}'
-              f'{api["min"]:>8.2f}{api["max"]:>8.2f}{client_median:>14}  {item["file"]}')
+              f'{api["min"]:>8.2f}{api["max"]:>8.2f}{client_median:>14}  {item["harness"] or "unknown":<10}{item["file"]}')
 if cold is None or template is None:
     print("Only one mode has results; nothing to compare yet.")
     sys.exit(0)
@@ -306,22 +331,28 @@ def change(before, after):
 
 a, b = cold["api"]["median"], template["api"]["median"]
 print(f"Median change cold -> template (API timestamps): {change(a, b)} ({a:.2f} s -> {b:.2f} s)")
+same_harness = bool(cold["harness"]) and cold["harness"] == template["harness"]
 if cold["client"] and template["client"]:
-    a, b = cold["client"]["median"], template["client"]["median"]
-    print(f"Median change cold -> template (client observed): {change(a, b)} ({a:.2f} s -> {b:.2f} s)")
+    if same_harness:
+        a, b = cold["client"]["median"], template["client"]["median"]
+        print(f"Median change cold -> template (client observed): {change(a, b)} ({a:.2f} s -> {b:.2f} s)")
+    else:
+        print("Client-observed medians not compared: the runs came from different or unknown scripts "
+              f"(cold: '{cold['harness']}', template: '{template['harness']}'), so their kubectl overhead differs.")
 if cold["api"]["n"] < 20 or template["api"]["n"] < 20:
     print("Caution: fewer than 20 samples in a mode; treat the result as indicative.")
 if abs(cold["api"]["median"] - template["api"]["median"]) < 1:
-    print("Caution: the median difference is below the 1 s API timestamp resolution; prefer the client-observed medians.")
+    print("Caution: the median difference is below the 1 s API timestamp resolution; " +
+          ("prefer the client-observed medians." if same_harness else "rerun both modes with the same script for finer client-observed timing."))
 if cold["node"] != template["node"]:
     print("Caution: the two runs used different node images.")
 print("Client-observed time includes kubectl process overhead in both modes. This is one node, image-cache-warm.")
 PY
 }
 
-case "$action" in preflight|deploy|prepare-provision|subscriptions|compare|dashboard) ;; *) read_state ;; esac
+case "$action" in preflight|deploy|prepare-provision|subscriptions|compare|dashboard|capacity) ;; *) read_state ;; esac
 case "$action" in
-    verify|run-demo|run-scenarios|benchmark|smoke) approve 'Replace disposable lab pods and run the exercise?' ;;
+    verify|run-demo|run-scenarios|benchmark|smoke|security|concurrency|memory|agent-loop) approve 'Replace disposable lab pods and run the exercise?' ;;
 esac
 case "$action" in
     preflight)
@@ -421,7 +452,8 @@ case "$action" in
         names=("$scenario")
         if [[ "$scenario" == all ]]; then
             names=()
-            while IFS= read -r name; do names+=("$name"); done < <(jq -r 'keys[]' "$root/demo/fixtures.json")
+            cr=$'\r'
+            while IFS= read -r name; do names+=("${name%"$cr"}"); done < <(jq -r 'keys[]' "$root/demo/fixtures.json")
             [[ "${#names[@]}" -eq 5 ]] || die 'Expected five scenario fixtures.'
         fi
         remove_sessions
@@ -481,7 +513,7 @@ case "$action" in
         remove_sessions
         mkdir -p "$root/results"
         csv="$root/results/$mode-$(new_run_id).csv"
-        printf '"Mode","Iteration","Node","CreatedUtc","ReadyUtc","Seconds","ClientSeconds","NodeImage","ImageID"\n' > "$csv"
+        printf '"Mode","Iteration","Node","CreatedUtc","ReadyUtc","Seconds","ClientSeconds","NodeImage","ImageID","Harness"\n' > "$csv"
         node_image="$(kube get node "$node" -o 'jsonpath={.metadata.labels.kubernetes\.azure\.com/node-image-version}')"
         for ((i=0; i<=iterations; i++)); do
             pod="bench-$mode-$i"
@@ -500,7 +532,7 @@ created = pod["metadata"]["creationTimestamp"]
 ready = next(c["lastTransitionTime"] for c in pod["status"]["conditions"] if c["type"] == "Ready" and c["status"] == "True")
 seconds = (datetime.fromisoformat(ready.replace("Z", "+00:00")) - datetime.fromisoformat(created.replace("Z", "+00:00"))).total_seconds()
 client = round(float(sys.argv[5]) - float(sys.argv[4]), 3)
-csv.writer(sys.stdout).writerow([sys.argv[1], int(sys.argv[2]), pod["spec"]["nodeName"], created, ready, seconds, client, sys.argv[3], pod["status"]["containerStatuses"][0]["imageID"]])
+csv.writer(sys.stdout).writerow([sys.argv[1], int(sys.argv[2]), pod["spec"]["nodeName"], created, ready, seconds, client, sys.argv[3], pod["status"]["containerStatuses"][0]["imageID"], "bash"])
 ' "$mode" "$i" "$node_image" "$started" "$finished" >> "$csv"
             fi
             delete_session "$pod"
@@ -523,6 +555,47 @@ print(f"Benchmark result: mode={sys.argv[2]} samples={len(api)} median={statisti
         mkdir -p "$root/results"
         python3 -B "$root/demo/dashboard.py" --root "$root" --output "$root/results/dashboard.html"
         printf 'Dashboard written to %s\n' "$root/results/dashboard.html" ;;
+    security)
+        assert_runtime
+        remove_sessions
+        run_experiment security ;;
+    concurrency|memory)
+        assert_runtime
+        remove_sessions
+        extra=()
+        (( parallel == 0 )) || extra=(--parallel "$parallel")
+        run_experiment "$action" ${extra[@]+"${extra[@]}"} ;;
+    agent-loop)
+        assert_runtime
+        remove_sessions
+        run_experiment agent-loop --provider "$provider" ;;
+    blast-radius)
+        assert_runtime
+        approve 'Run PRIVILEGED pods (normal and Kata) in a separate namespace and read the first 2 KiB of host disk partitions from the normal pod?'
+        remove_sessions
+        run_experiment blast-radius ;;
+    cold-repeat)
+        assert_runtime
+        assert_ownership
+        approve "Add a temporary billable Kata node pool $repeats time(s), measure cold starts on it, and delete it each time?"
+        remove_sessions
+        run_experiment cold-repeat --repeats "$repeats" --iterations "$iterations" ;;
+    capacity)
+        [[ ! -f "$state_file" ]] || read_state
+        extra=()
+        [[ -z "$regions" ]] || extra=(--regions "$regions")
+        run_experiment capacity ${extra[@]+"${extra[@]}"} ;;
+    stop)
+        assert_ownership
+        approve 'Stop the AKS cluster (compute billing stops; storage and the control plane tier keep their cost)?'
+        az_cli aks stop -g "$resource_group" -n "$cluster"
+        printf 'Cluster stopped. Run start to resume it. Disks and public IP still bill.\n' ;;
+    start)
+        assert_ownership
+        approve 'Start the stopped AKS cluster (node compute billing resumes)?'
+        az_cli aks start -g "$resource_group" -n "$cluster"
+        az_cli aks get-credentials -g "$resource_group" -n "$cluster" --file "$kubeconfig" --overwrite-existing -o none
+        printf 'Cluster started and kubeconfig refreshed. Run status, then smoke.\n' ;;
     status)
         printf 'Lab %s in %s (%s); subscription %s; azd environment %s.\n' "$cluster" "$resource_group" "$location" "$subscription" "$environment"
         exists="$(az_cli group exists -n "$resource_group" -o tsv)"
@@ -601,6 +674,15 @@ print(f"Benchmark result: mode={sys.argv[2]} samples={len(api)} median={statisti
         else
             add_row 'coding demo' FAIL "$(last_line "$smoke_dir/demo.log")"
         fi
+        if smoke_step security security; then policy_ok=PASS; else policy_ok=FAIL; fi
+        policy_line="$(grep -m1 '^Sandbox policy:' "$smoke_dir/security.log" || true)"
+        add_row 'sandbox policy' "$policy_ok" "${policy_line#Sandbox policy: }"
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            word="${line%% *}"
+            rest="${line#* }"
+            add_row "security: ${rest%%: *}" "$word" "${rest#*: }"
+        done < <(grep -E '^(FAIL|INFO) [^ ]+:' "$smoke_dir/security.log" || true)
         bench_steps=("benchmark|auto")
         if $include_template && ! $already_initialized; then
             if smoke_step template-init initialize-template; then

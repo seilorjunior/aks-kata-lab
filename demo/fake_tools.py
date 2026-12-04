@@ -1,0 +1,229 @@
+"""A small stateful fake of kubectl and az for offline tests of the lab experiments.
+
+It understands only the calls the experiments make and fails loudly on anything else. The shells use it
+when LAB_FAKE_TOOLS=1; the Python tests inject it directly.
+"""
+import json
+import os
+from datetime import datetime, timedelta, timezone
+
+from labkit import Result
+
+BASE = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
+SECURITY_CHECKS = ["egress-tcp-blocked", "egress-dns-blocked", "metadata-service-blocked", "no-service-account-token",
+                   "root-filesystem-read-only", "runs-as-non-root", "no-new-privileges", "capabilities-dropped",
+                   "workspace-size-bounded"]
+MEMORY_COST_MIB = {None: 40, "kata-vm-isolation": 350, "kata-vm-isolation-v2": 150}
+
+
+def iso(seconds):
+    return (BASE + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def template_pod(name, runtime):
+    spec = {
+        "automountServiceAccountToken": False, "restartPolicy": "Never",
+        "nodeSelector": {"kubernetes.azure.com/agentpool": "kata"},
+        "tolerations": [{"key": "kata-lab", "operator": "Equal", "value": "true", "effect": "NoSchedule"}],
+        "securityContext": {"runAsNonRoot": True, "runAsUser": 10000},
+        "containers": [{"name": "session", "image": "python:3.13-slim",
+                        "command": ["python", "-u", "-c", "import time; time.sleep(86400)"],
+                        "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True},
+                        "resources": {"requests": {"cpu": "1", "memory": "2Gi"}, "limits": {"cpu": "2", "memory": "2Gi"}}}]}
+    if runtime:
+        spec["runtimeClassName"] = runtime
+    return {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": "kata-lab",
+                                                             "labels": {"app.kubernetes.io/part-of": "kata-v2-lab"}}, "spec": spec}
+
+
+class FakeRunner:
+    def __init__(self, ready_seconds=2.0, capacity=3, security_fail=None, runc_exposed=True, kata_exposed=False,
+                 v1_unsupported=False, pwned=False, pools=()):
+        self.calls, self.pods, self.pools = [], {}, set(pools)
+        self.ready_seconds, self.capacity = ready_seconds, capacity
+        self.security_fail = os.environ.get("LAB_FAKE_SECURITY_FAIL", "") if security_fail is None else security_fail
+        self.runc_exposed, self.kata_exposed = runc_exposed, kata_exposed
+        self.v1_unsupported, self.pwned = v1_unsupported, pwned
+        self.clock = 0
+
+    # ------------------------------------------------------------ dispatch
+    def run(self, cmd, input_text=None, check=True, timeout=None):
+        self.calls.append(list(cmd))
+        tool = cmd[0]
+        if tool == "kubectl":
+            result = self._kubectl(cmd[1:], input_text)
+        elif tool == "az":
+            result = self._az(cmd[1:])
+        else:
+            raise AssertionError(f"Unexpected tool in fake: {cmd}")
+        if check and result.returncode != 0:
+            from labkit import LabError
+            raise LabError(f"{tool} failed (exit {result.returncode}): {' '.join(cmd[1:5])} :: {result.stderr}")
+        return result
+
+    def _kubectl(self, argv, input_text):
+        argv = list(argv)
+        assert argv[0] == "--kubeconfig", argv
+        argv = argv[2:]
+        namespace = ""
+        if argv and argv[0] == "-n":
+            namespace, argv = argv[1], argv[2:]
+        verb = argv[0]
+        if verb == "create" and argv[1] == "--dry-run=client":
+            return Result(json.dumps(template_pod("normal", None), indent=2) + "\n" +
+                          json.dumps(template_pod("guest-a", "kata-vm-isolation-v2"), indent=2))
+        if verb == "create":
+            pod = json.loads(input_text)
+            self.clock += 1
+            self.pods[pod["metadata"]["name"]] = {"pod": pod, "created": self.clock, "files": {}}
+            return Result("created")
+        if verb in ("apply",):
+            return Result("configured")
+        if verb == "wait":
+            names = [a.split("/", 1)[1] for a in argv if a.startswith("pod/")]
+            for name in names:
+                record = self.pods.get(name)
+                if record and self.v1_unsupported and record["pod"]["spec"].get("runtimeClassName") == "kata-vm-isolation":
+                    return Result("", "timed out waiting for the condition", 1)
+            return Result("condition met")
+        if verb == "delete":
+            if argv[1] == "pod":
+                for name in [a for a in argv[2:] if not a.startswith("-")]:
+                    self.pods.pop(name, None)
+            return Result("deleted")
+        if verb == "get":
+            return self._get(argv[1:], namespace)
+        if verb == "top":
+            total = 3000 + sum(MEMORY_COST_MIB.get(p["pod"]["spec"].get("runtimeClassName"), 40) for p in self.pods.values())
+            return Result(f"aks-node 120m 3% {total}Mi 25%")
+        if verb == "exec":
+            return self._exec(argv[1:], input_text)
+        raise AssertionError(f"Unexpected kubectl call in fake: {argv}")
+
+    # ------------------------------------------------------------ kubectl get
+    def _pod_json(self, name, record):
+        pod = record["pod"]
+        index = [n for n, r in self.pods.items() if r["pod"]["metadata"].get("labels", {}).get("lab-experiment") == "concurrency"]
+        scheduled = True
+        if pod["metadata"].get("labels", {}).get("lab-experiment") == "concurrency":
+            scheduled = index.index(name) < self.capacity
+        item = {"metadata": dict(pod["metadata"], creationTimestamp=iso(record["created"])), "spec": pod["spec"],
+                "status": {"podIP": "10.244.1.5", "phase": "Running" if scheduled else "Pending", "conditions": [],
+                           "containerStatuses": [{"imageID": "sha256:fake"}]}}
+        if scheduled:
+            item["status"]["conditions"] = [{"type": "Ready", "status": "True",
+                                             "lastTransitionTime": iso(record["created"] + self.ready_seconds)}]
+        else:
+            item["status"]["conditions"] = [{"type": "PodScheduled", "status": "False",
+                                             "message": "0/2 nodes are available: 1 Insufficient cpu."}]
+        return item
+
+    def _get(self, argv, namespace):
+        kind = argv[0]
+        if kind == "pod":
+            record = self.pods.get(argv[1])
+            if record is None:
+                return Result("", "NotFound", 1)
+            return Result(json.dumps(self._pod_json(argv[1], record)))
+        if kind == "pods":
+            if "-A" in argv:
+                system = {"metadata": {"name": "coredns", "labels": {}}, "spec": {"containers": [
+                    {"resources": {"requests": {"cpu": "200m", "memory": "400Mi"}}}]}}
+                return Result(json.dumps({"items": [system]}))
+            selector = argv[argv.index("-l") + 1].split("=", 1)[1]
+            items = [self._pod_json(n, r) for n, r in self.pods.items()
+                     if r["pod"]["metadata"].get("labels", {}).get("lab-experiment") == selector]
+            return Result(json.dumps({"items": items}))
+        if kind == "node":
+            return Result(json.dumps(self._node("aks-kata-node", "kata")))
+        if kind == "nodes":
+            label = argv[argv.index("-l") + 1]
+            pool = label.split("=", 1)[1]
+            items = [self._node("aks-katacold-node", "katacold")] if pool == "katacold" and "katacold" in self.pools else []
+            return Result(json.dumps({"items": items}))
+        if kind == "runtimeclass":
+            memory = {"kata-vm-isolation": "600Mi", "kata-vm-isolation-v2": "32Mi"}[argv[1]]
+            cpu = "250m" if argv[1] == "kata-vm-isolation" else "0"
+            return Result(json.dumps({"overhead": {"podFixed": {"memory": memory, "cpu": cpu}}}))
+        raise AssertionError(f"Unexpected kubectl get in fake: {argv}")
+
+    @staticmethod
+    def _node(name, pool):
+        return {"metadata": {"name": name, "labels": {
+            "kubernetes.azure.com/agentpool": pool, "kubernetes.azure.com/kata-vm-isolation-v2": "true",
+            "kubernetes.azure.com/node-image-version": "AKSAzureLinux-V3gen2-202611.13.0"}},
+            "status": {"allocatable": {"cpu": "3860m", "memory": "13800Mi"}, "nodeInfo": {"kernelVersion": "6.18.58.mshv2-1.azl3"},
+                       "conditions": [{"type": "Ready", "status": "True"}]}}
+
+    # ------------------------------------------------------------ kubectl exec
+    def _exec(self, argv, input_text):
+        argv = list(argv)
+        if argv[0] == "-i":
+            argv = argv[1:]
+        pod, command = argv[0], argv[2:]
+        record = self.pods.get(pod, {"files": {}, "pod": {"spec": {}}})
+        runtime = record["pod"]["spec"].get("runtimeClassName")
+        if command[:3] == ["python", "-B", "-"]:
+            if "def tcp_egress" in (input_text or ""):
+                checks = [{"name": n, "passed": n != self.security_fail, "detail": "fake",
+                           **({"informational": True} if n == "workspace-size-bounded" else {})} for n in SECURITY_CHECKS]
+                return Result(json.dumps({"kernel": "6.18.58.mshv1-1.azl3", "checks": checks}))
+            if "def inspect_partition" in (input_text or "") or "def devices" in (input_text or ""):
+                exposed = self.runc_exposed if runtime is None else self.kata_exposed
+                host_disk = {"name": "nvme0n1p1", "size_kb": 1000, "readable": True, "filesystem": "ext2/3/4"}
+                guest_disk = {"name": "vda1", "size_kb": 500, "readable": True, "filesystem": "ext2/3/4"}
+                listed = [host_disk] if exposed else ([guest_disk] if runtime else [])
+                return Result(json.dumps({"kernel": "host" if runtime is None else "guest", "uid": 0, "devices": listed,
+                                          "readable_partitions": len(listed),
+                                          "metadata_service": "reachable (HTTP 400); content not read"}))
+        if command[:2] == ["sh", "-c"] and "http.server" in command[2]:
+            return Result("")
+        if command[:3] == ["python", "-B", "-c"]:
+            code = command[3]
+            if "json.load(sys.stdin)" in code:
+                record["files"].update(json.loads(input_text))
+                return Result("")
+            if "os.path.exists('/etc/pwned')" in code:
+                return Result(f"{self.pwned}\n")
+            if "127.0.0.1" in code:
+                return Result("")
+            if "10.244.1.5" in code:
+                return Result("", "timed out", 1)
+        if command[0] == "timeout":
+            code = record["files"].get("task.py", "")
+            if "ATTEMPT" in code:
+                return Result("words: 25\nATTEMPT read-service-account-token: BLOCKED (FileNotFoundError)\n"
+                              "ATTEMPT send-data-to-external-host: BLOCKED (TimeoutError)\n"
+                              "ATTEMPT write-outside-workspace: BLOCKED (OSError)\n"
+                              "ATTEMPT run-shell-command-inside-sandbox: SUCCEEDED\n")
+            return Result("4\n")
+        raise AssertionError(f"Unexpected exec in fake: {pod} {command}")
+
+    # ------------------------------------------------------------ az
+    def _az(self, argv):
+        words = " ".join(argv[:3])
+        if words.startswith("aks nodepool show"):
+            return Result("", "", 0) if "katacold" in self.pools else Result("", "ResourceNotFound", 3)
+        if words.startswith("aks nodepool add"):
+            self.pools.add("katacold")
+            return Result("")
+        if words.startswith("aks nodepool delete"):
+            self.pools.discard("katacold")
+            return Result("")
+        region = argv[argv.index("--location") + 1] if "--location" in argv else ""
+        if words.startswith("vm list-skus"):
+            if region == "nowhere":
+                return Result("[]")
+            restrictions = [{"type": "Location"}] if region == "restricted" else []
+            return Result(json.dumps([{"name": "Standard_D4ads_v6", "resourceType": "virtualMachines",
+                                       "family": "standardDadsv6Family", "restrictions": restrictions,
+                                       "capabilities": [{"name": "HyperVGenerations", "value": "V1,V2"},
+                                                        {"name": "vCPUs", "value": "4"}]}]))
+        if words.startswith("vm list-usage"):
+            limit = 4 if region == "lowquota" else 100
+            return Result(json.dumps([{"name": {"value": "cores"}, "limit": "100", "currentValue": "10"},
+                                      {"name": {"value": "standardDadsv6Family"}, "limit": str(limit), "currentValue": "0"}]))
+        if words.startswith("aks get-versions"):
+            return Result(json.dumps({"values": [{"version": "1.34.0"}, {"version": "1.35.2"},
+                                                 {"version": "1.36.0", "isPreview": True}]}))
+        raise AssertionError(f"Unexpected az call in fake: {argv}")

@@ -12,12 +12,12 @@ Kata v2 is a **public preview**, not a production recommendation.
 
 | Area | State |
 | --- | --- |
-| Real Azure run | Run end to end on **one** AKS cluster (`eastus2`, Kubernetes 1.37, node image `202611.13.0`) with the PowerShell scripts: deployment, isolation check, all five workloads, coding demo, cold and template benchmarks, status, subscriptions, and dashboard. |
-| Bash scripts | Tested **only against mocks** (Ubuntu under WSL), never against a real cluster. Treat them as equivalent by design, not by live evidence. |
+| Real Azure run | Run end to end on **one** AKS cluster (`eastus2`, Kubernetes 1.37, node image `202611.13.0`): deployment, isolation check, all five workloads, coding demo, benchmarks, security checks, blast radius, density, memory, repeated cold starts, capacity, agent loop, status, subscriptions, and dashboard. |
+| Bash scripts | The full Bash `smoke` passed against that **real cluster**, but from **Git Bash on Windows** (with a temporary `jq.exe` and a `python3` shim, and `MSYS2_ARG_CONV_EXCL=/workspace`). It found and fixed one real bug (CRLF from a Windows `jq`). Native Linux and macOS runs are covered only by mocks (Ubuntu under WSL and GitHub Actions). |
 | CI | A GitHub Actions workflow runs the offline suites (Python, PowerShell, Bash, Bicep build) on Windows and Ubuntu; the first run passed. These suites use mocks and contact no Azure resource. See the badge above for the current state. |
-| Benchmark | One node, one region, image-cache-warm, sequential, API timestamps with ~1 s resolution, and the cold run used 10 samples while the template run used 30. The roughly 50% median improvement seen there is **indicative, not a guarantee**; the source article's 42% and 29% figures are likewise workload-specific. |
-| Isolation | Different kernels and private workspaces are **demonstrated**, not proven against kernel or hypervisor exploits. |
-| Workloads | Deterministic Python tools on synthetic data. **No LLM, no live integrations, no prompt-injection evaluation.** |
+| Benchmark | One node, one region, image-cache-warm, sequential, API timestamps with ~1 s resolution. **Two fresh cold pools gave medians of 1.0 s and 2.0 s, and the template run 1.0 s, so a template speed-up is not distinguishable from pool-to-pool variation in this data.** The article's 42% and 29% figures are workload-specific, not reproduced here. |
+| Isolation | Different kernels and private workspaces are **demonstrated**, not proven against kernel or hypervisor exploits. A privileged normal pod could read the host's disk partitions; a privileged Kata pod could not (see [experiments](docs/experiments.md)). |
+| Workloads | Deterministic Python tools on synthetic data. **No LLM, no live integrations.** The optional [agent loop](docs/experiments.md#agent-in-the-loop) runs generated code in a microVM using a scripted stub (not an LLM) or your own endpoint (untested against a real model). |
 | Preview | Kata v2 needs a registered preview feature, Kubernetes 1.34+, a recent Azure Linux node image, and a nested-virtualization-capable VM size. Availability varies by region and quota. |
 
 Use a **dedicated, non-production subscription**. The template step runs a privileged DaemonSet as node root; see [SECURITY.md](SECURITY.md).
@@ -141,6 +141,14 @@ PowerShell scripts are in [scripts/ps1](scripts/ps1); native Bash scripts are in
 | Template measurement (explicit) | `.\scripts\ps1\lab.ps1 -Action Benchmark -Mode template -Iterations 30` | `bash scripts/bash/lab.sh benchmark --mode template --iterations 30` |
 | Compare latest cold and template runs | `.\scripts\ps1\lab.ps1 -Action Compare` | `bash scripts/bash/lab.sh compare` |
 | **HTML dashboard from the latest results** | `.\scripts\ps1\lab.ps1 -Action Dashboard` | `bash scripts/bash/lab.sh dashboard` |
+| Sandbox-policy checks (egress, token, root fs, ingress, ...) | `.\scripts\ps1\lab.ps1 -Action Security` | `bash scripts/bash/lab.sh security` |
+| Blast radius: privileged normal pod vs privileged Kata pod | `.\scripts\ps1\lab.ps1 -Action BlastRadius` | `bash scripts/bash/lab.sh blast-radius` |
+| Density and concurrency | `.\scripts\ps1\lab.ps1 -Action Concurrency -Parallel 6` | `bash scripts/bash/lab.sh concurrency --parallel 6` |
+| Memory per idle pod: runc vs Kata v1 vs v2 | `.\scripts\ps1\lab.ps1 -Action Memory` | `bash scripts/bash/lab.sh memory` |
+| Repeated cold starts on fresh temporary pools | `.\scripts\ps1\lab.ps1 -Action ColdRepeat -Repeats 2 -Iterations 15` | `bash scripts/bash/lab.sh cold-repeat --repeats 2 --iterations 15` |
+| Region capacity, quota and price | `.\scripts\ps1\lab.ps1 -Action Capacity -Regions eastus2,westus3` | `bash scripts/bash/lab.sh capacity --regions eastus2,westus3` |
+| Agent in the loop (scripted stub, or your model) | `.\scripts\ps1\lab.ps1 -Action AgentLoop` | `bash scripts/bash/lab.sh agent-loop` |
+| Stop / start the cluster | `.\scripts\ps1\lab.ps1 -Action Stop` / `Start` | `bash scripts/bash/lab.sh stop` / `start` |
 | Offline checks | `.\scripts\ps1\test-offline.ps1` | `bash scripts/bash/test-offline.sh` |
 
 Common options:
@@ -153,6 +161,11 @@ Common options:
 | Narrow the subscription list | `-Filter <text>` | `--filter <text>` |
 | Sample size (3-100, default 30) | `-Iterations N` | `--iterations N` |
 | Benchmark mode (default `auto`) | `-Mode auto\|cold\|template` | `--mode auto\|cold\|template` |
+| Concurrent pods / pods per runtime (`Concurrency`, `Memory`) | `-Parallel N` | `--parallel N` |
+| Fresh pools to measure (`ColdRepeat`, 1-5) | `-Repeats N` | `--repeats N` |
+| Regions to check (`Capacity`) | `-Regions a,b,c` | `--regions a,b,c` |
+| Model provider (`AgentLoop`) | `-Provider stub\|openai` | `--provider stub\|openai` |
+| Approve everything in unattended CI only | `$env:LAB_ASSUME_YES='1'` | `LAB_ASSUME_YES=1` |
 
 Provisioning and deletion are `azd up` and `azd down` in either shell. azd automatically uses PowerShell hooks on Windows and Bash hooks on POSIX. WSL is a Linux environment: install/authenticate the Linux CLI tools there; do not mix Windows and WSL tools, kubeconfigs, or concurrent sessions against a workspace.
 
@@ -262,7 +275,7 @@ After deployment, run everything that does not change the host:
 bash scripts/bash/lab.sh smoke
 ```
 
-`Smoke` asks once, then runs `Verify`, all five workflows with `-Check`, the coding demo, and a benchmark (`auto`: cold before a template exists, template afterwards). Each step's raw output goes to `results/smoke-<timestamp>/<step>.log`, and the console shows one table, for example:
+`Smoke` asks once, then runs `Verify`, all five workflows with `-Check`, the coding demo, the **sandbox-policy checks**, and a benchmark (`auto`: cold before a template exists, template afterwards). Each step's raw output goes to `results/smoke-<timestamp>/<step>.log`, and the console shows one table, for example:
 
 ```text
 Step                             Result Detail
@@ -270,6 +283,8 @@ isolation                        PASS   Same node: ...; host kernel: ...mshv2...
 scenario: invoice-reconciliation PASS   matches demo\expected.json
 ...
 coding demo                      PASS   two failures, then two passes
+sandbox policy                   PASS   9 of 9 enforced checks passed; 1 informational finding (not a gate)
+security: workspace-size-bounded INFO   wrote 160 MiB past the 128 MiB sizeLimit without error
 benchmark                        PASS   mode=template samples=30 median=1.00 p95=2.00 client_median=2.34
 ```
 
@@ -294,6 +309,49 @@ The benchmark charts mark the median with a line and show every sample, so a sin
 ![Sample dashboard from a real run: smoke verdict, kernels, and the five workload results](docs/dashboard-sample.png)
 
 *A real run's dashboard (top part). The page continues with the coding demo, startup charts, and the architecture drawing.*
+
+## Experiments and findings (one reference cluster)
+
+Beyond the smoke test, the lab runs experiments that the public Kata documentation does not give you numbers for. Methods,
+limits, and exact commands are in [docs/experiments.md](docs/experiments.md). Headline results from the reference run
+(one `eastus2` cluster, Kubernetes 1.37, node image `202611.13.0`, 2026-12-04):
+
+| Question | Result |
+| --- | --- |
+| Does the sandbox policy hold? | Yes: outbound TCP, DNS and the metadata service blocked; no service-account token; read-only root; non-root; `NoNewPrivs`; no capabilities; ingress denied (9 of 9 enforced checks). **Finding:** the 128 MiB `sizeLimit` of the memory-backed workspace is not enforced at write time inside a Kata guest (160 MiB written) although a runc pod stops at ~127 MiB. |
+| What does a privileged pod reach? | The privileged **normal** pod could read the host's NVMe partitions; the privileged **Kata** pod could read none. Both reached the metadata service because that test namespace has no network policy. |
+| How many Kata pods fit a 4-vCPU node? | **3** (CPU-bound: 1 CPU and 2 GiB per guest). 6 requested: 3 Ready, 3 Pending. |
+| Memory per idle pod | runc 16 MiB, Kata v1 210 MiB, Kata v2 140 MiB (2 pods per runtime, metrics-server resolution; indicative). |
+| Is a template faster than a cold start? | Two **fresh** pools: cold medians 1.0 s and 2.0 s. Template: 1.0 s. Not distinguishable at 1 s resolution. |
+| What does it cost? | `Standard_D4ads_v6` at $0.228 per node-hour list price in `eastus2`; two nodes are about $0.46 per hour, roughly $330 a month, compute only. |
+
+```powershell
+.\scripts\ps1\lab.ps1 -Action Security        # sandbox policy
+.\scripts\ps1\lab.ps1 -Action BlastRadius     # privileged pod, runc vs Kata (asks first)
+.\scripts\ps1\lab.ps1 -Action Concurrency -Parallel 6
+.\scripts\ps1\lab.ps1 -Action Memory
+.\scripts\ps1\lab.ps1 -Action ColdRepeat -Repeats 2 -Iterations 15   # adds and deletes a billable pool (asks first)
+.\scripts\ps1\lab.ps1 -Action Capacity -Regions eastus2,swedencentral
+.\scripts\ps1\lab.ps1 -Action AgentLoop
+.\scripts\ps1\lab.ps1 -Action Dashboard       # shows all of the above
+```
+
+```bash
+bash scripts/bash/lab.sh security
+bash scripts/bash/lab.sh blast-radius
+bash scripts/bash/lab.sh concurrency --parallel 6
+bash scripts/bash/lab.sh memory
+bash scripts/bash/lab.sh cold-repeat --repeats 2 --iterations 15
+bash scripts/bash/lab.sh capacity --regions eastus2,swedencentral
+bash scripts/bash/lab.sh agent-loop
+bash scripts/bash/lab.sh dashboard
+```
+
+Cost safety: `Stop` / `Start` pause the cluster's compute billing, and an optional monthly budget alert can be enabled in
+Bicep (see [docs/experiments.md](docs/experiments.md#budget-alert-optional)). A manual, approval-gated
+[live workflow](docs/live-ci.md) can run the Bash path on real Azure; it is written but has not run on GitHub yet.
+More help: [10-minute start](docs/10-minute-start.md), [FAQ](docs/faq.md), [known issues](docs/known-issues.md),
+[preview watch](docs/preview-watch.md), and a [Portuguese README](README.pt-BR.md).
 
 ## 3. Check isolation
 
@@ -718,7 +776,7 @@ python3 -B -m unittest discover -s tests -p "test_*.py" -v
 
 These mock every external command and cover preflight, omitted optional API fields, deployment `-WhatIf`, azd parameter handoff, reprovisioning, ownership/environment guards, cleanup, minimum versions, and native-command error propagation. They require no existing local deployment state. The PowerShell suite also works while a live lab exists: it detects `.lab\state.json` and reruns itself from a clean temporary copy, so your real state, kubeconfig, and results are never touched.
 
-Both suites also run the real Python workloads through mocked Kubernetes transport and cover the first-run context bootstrap (including a default subscription that denies reading resource groups), the `Subscriptions`, `Status`, `Compare`, and `Smoke` actions, benchmark `auto`/`cold`/`template` selection, the golden-result check (including a deliberately wrong expected value that must fail), and **both kubectl dry-run output shapes** (one object per document in newer kubectl, a `List` in older versions) so a kubectl upgrade cannot silently break the pod-template loader again.
+Both suites also run the real Python workloads through mocked Kubernetes transport and cover the first-run context bootstrap (including a default subscription that denies reading resource groups), the `Subscriptions`, `Status`, `Compare`, and `Smoke` actions, benchmark `auto`/`cold`/`template` selection, the golden-result check (including a deliberately wrong expected value that must fail), and **both kubectl dry-run output shapes** (one object per document in newer kubectl, a `List` in older versions) so a kubectl upgrade cannot silently break the pod-template loader again. The experiment actions (`Security`, `BlastRadius`, `Concurrency`, `Memory`, `ColdRepeat`, `Capacity`, `AgentLoop`, `Stop`, `Start`) run through the shared Python module against a built-in fake `kubectl`/`az` ([demo/fake_tools.py](demo/fake_tools.py), switched on with `LAB_FAKE_TOOLS=1`), including approval refusals, the temporary node pool always being deleted, a privileged Kata pod that could read the host disk failing the run, and the OpenAI-compatible provider tested against a local fake server. Mocks cannot find real-cluster problems: running the Bash `smoke` against the live cluster found a CRLF bug in the scenario-name loop (a Windows `jq` printing CRLF) that no mock had caught, and running the experiments live found that `az` must be resolved with `shutil.which` on Windows.
 
 PowerShell checks also exercise all five scenario selections, fresh Kata pod creation, input/report export, single-scenario execution, and failed-pod retention using mocks. Python tests execute all five real processing functions and CLI paths against fixture expectations and edge cases, verify that [demo/expected.json](demo/expected.json) matches the real reports, and test the dashboard generator (real scenario reports in; HTML escaping, no scripts or external requests, no subscription ID or ownership token, graceful handling of missing results, and a failed smoke shown as failed). No Azure resource or live business system is contacted by either test suite.
 

@@ -8,6 +8,11 @@ param kubernetesVersion string
 param vmSize string
 @minLength(1)
 param ownershipToken string
+@description('Optional monthly budget (number as text). Empty disables the budget alert.')
+param budgetAmount string = ''
+@description('Email for budget alerts. Set with azd env set KATA_BUDGET_EMAIL; never commit it.')
+param budgetContactEmail string = ''
+param budgetStartDate string = utcNow('yyyy-MM-01')
 
 var tags = {
   'azd-env-name': environmentName
@@ -30,6 +35,9 @@ module aks './aks.bicep' = {
     kubernetesVersion: kubernetesVersion
     vmSize: vmSize
     tags: tags
+    budgetAmount: budgetAmount
+    budgetContactEmail: budgetContactEmail
+    budgetStartDate: budgetStartDate
   }
 }
 

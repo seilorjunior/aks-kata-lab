@@ -98,6 +98,7 @@ function az {
             return @{ tags = @{ kataLabOwner = $owner; 'azd-env-name' = $state.AzdEnvironment } } | ConvertTo-Json
         }
         '^(feature register|provider register) .* --only-show-errors$' { return }
+        '^aks (stop|start) .* --only-show-errors$' { return }
         '^aks get-credentials .* --only-show-errors$' { return }
         '^aks nodepool show .* --only-show-errors$' {
             return @{
@@ -231,7 +232,7 @@ $global:kataOffline.FailCommand = ''
 
 $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) "kata-azd-test-$([guid]::NewGuid())"
 $savedEnvironment = @{}
-foreach ($key in @('AZURE_ENV_NAME', 'AZURE_SUBSCRIPTION_ID', 'AZURE_LOCATION')) {
+foreach ($key in @('AZURE_ENV_NAME', 'AZURE_SUBSCRIPTION_ID', 'AZURE_LOCATION', 'LAB_FAKE_TOOLS', 'LAB_FAKE_PRICES', 'LAB_FAKE_SECURITY_FAIL', 'LAB_ASSUME_YES')) {
     $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
 }
 try {
@@ -242,6 +243,10 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $temporaryRoot 'demo') | Out-Null
     Copy-Item (Join-Path $root 'demo\*') -Destination (Join-Path $temporaryRoot 'demo') -Recurse
     $global:kataOffline.HookRoot = $temporaryRoot
+    # The Python experiments run against a built-in fake kubectl/az (demo/fake_tools.py), never a real cluster.
+    $env:LAB_FAKE_TOOLS = '1'
+    $env:LAB_FAKE_PRICES = '1'
+    $env:LAB_FAKE_SECURITY_FAIL = 'workspace-size-bounded'   # mirrors the real, informational Kata finding
     $env:AZURE_ENV_NAME = 'offline-env'
     $env:AZURE_SUBSCRIPTION_ID = 'offline-subscription'
     $env:AZURE_LOCATION = 'westus3'
@@ -431,6 +436,44 @@ try {
         if ($dashboardHtml -notmatch [regex]::Escape($pattern)) { throw "Dashboard is missing '$pattern'." }
     }
     if ($dashboardHtml -match [regex]::Escape($recorded.OwnershipToken)) { throw 'Dashboard leaked the ownership token.' }
+    foreach ($pattern in @('sandbox policy\s+PASS', 'security: workspace-size-bounded\s+INFO')) {
+        if ($smokeOutput -notmatch $pattern) { throw "Smoke output is missing '$pattern'." }
+    }
+
+    # Live-experiment actions (run through the shared Python module and its fake tools).
+    $out = & $lab -Action Security -Yes 6>&1 | Out-String
+    if ($out -notmatch 'Sandbox policy: 9 of 9 enforced checks passed') { throw "Security did not pass: $out" }
+    $env:LAB_ASSUME_YES = '1'
+    $out = & $lab -Action Security 6>&1 | Out-String
+    $env:LAB_ASSUME_YES = $null
+    if ($out -notmatch 'enforced checks passed') { throw 'LAB_ASSUME_YES did not approve the prompt.' }
+    $out = & $lab -Action BlastRadius -WhatIf 6>&1 | Out-String
+    if ($out -match 'DEMONSTRATED') { throw 'BlastRadius ran without approval.' }
+    $out = & $lab -Action BlastRadius -Yes 6>&1 | Out-String
+    if ($out -notmatch 'DEMONSTRATED') { throw "BlastRadius output: $out" }
+    $out = & $lab -Action Concurrency -Parallel 6 -Yes 6>&1 | Out-String
+    if ($out -notmatch 'Requested 6 concurrent Kata v2 pods: 3 Ready, 3 not Ready') { throw "Concurrency output: $out" }
+    $out = & $lab -Action Memory -Parallel 2 -Yes 6>&1 | Out-String
+    if ($out -notmatch 'kata-v1\s+RuntimeClass overhead 600 MiB; 350 MiB per idle pod') { throw "Memory output: $out" }
+    $out = & $lab -Action AgentLoop -Yes 6>&1 | Out-String
+    if ($out -notmatch 'PASS injected-ticket' -or $out -notmatch 'not an LLM') { throw "AgentLoop output: $out" }
+    $before = @(Get-ChildItem (Join-Path $temporaryRoot 'results') -Filter 'cold-*-00.csv').Count
+    $out = & $lab -Action ColdRepeat -Iterations 3 -Yes 6>&1 | Out-String
+    $after = @(Get-ChildItem (Join-Path $temporaryRoot 'results') -Filter 'cold-*-00.csv').Count
+    if ($out -notmatch 'Fresh pool 1/1' -or $after -ne $before + 1) { throw "ColdRepeat output: $out" }
+    $out = & $lab -Action ColdRepeat -WhatIf 6>&1 | Out-String
+    if ($out -match 'Fresh pool') { throw 'ColdRepeat added a pool without approval.' }
+    $out = & $lab -Action Capacity -Regions 'eastus2,nowhere' 6>&1 | Out-String
+    if ($out -notmatch 'eastus2\s+yes' -or $out -notmatch 'VM size not offered') { throw "Capacity output: $out" }
+    $global:kataOffline.Commands.Clear()
+    & $lab -Action Stop -Yes
+    & $lab -Action Start -Yes
+    foreach ($verb in @('stop', 'start')) {
+        if (-not ($global:kataOffline.Commands | Where-Object { $_ -match "^aks $verb " })) { throw "Missing aks $verb." }
+    }
+    $global:kataOffline.Commands.Clear()
+    & $lab -Action Stop -WhatIf
+    if ($global:kataOffline.Commands | Where-Object { $_ -match '^aks stop ' }) { throw 'Stop ran without approval.' }
     $global:kataOffline.FailScenario = 'invoice-reconciliation'
     Expect-Failure { & $lab -Action Smoke -Iterations 3 -Yes } 'SMOKE FAILED'
     $global:kataOffline.FailScenario = ''
@@ -438,7 +481,7 @@ try {
     & $lab -Action Smoke -WhatIf | Out-Null
     if ($global:kataOffline.Commands.Count -ne 0) { throw 'Smoke WhatIf issued an external command.' }
     $comparison = & $lab -Action Compare 6>&1 | Out-String
-    if ($comparison -notmatch 'Median change cold -> template \(client observed\)') { throw 'Compare did not use client timings.' }
+    if ($comparison -notmatch 'Client-observed medians not compared') { throw 'Compare must refuse to compare client timings from different scripts.' }
     if ($comparison -notmatch 'fewer than 20 samples') { throw 'Compare must warn about small samples.' }
     $statusOutput = & $lab -Action Status 6>&1 | Out-String
     if ($statusOutput -notmatch 'No local kubeconfig') { throw 'Status must explain a missing kubeconfig.' }

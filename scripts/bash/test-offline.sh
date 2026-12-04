@@ -8,7 +8,11 @@ mkdir -p "$temporary_root/scripts/bash" "$temporary_root/demo"
 cp -- "$root/scripts/bash/lab.sh" "$temporary_root/scripts/bash/lab.sh"
 cp -- "$root/lab.config.json" "$temporary_root/lab.config.json"
 cp -- "$root/demo/scenarios.py" "$root/demo/fixtures.json" "$root/demo/coding-task.py" \
-    "$root/demo/expected.json" "$root/demo/check_expected.py" "$root/demo/dashboard.py" "$temporary_root/demo/"
+    "$root/demo/expected.json" "$root/demo/check_expected.py" "$root/demo/dashboard.py" \
+    "$root/demo/labkit.py" "$root/demo/experiments.py" "$root/demo/agent_loop.py" "$root/demo/fake_tools.py" \
+    "$root/demo/security-checks.py" "$root/demo/blast-radius.py" "$temporary_root/demo/"
+# The Python experiments run against a built-in fake kubectl/az (demo/fake_tools.py), never a real cluster.
+export LAB_FAKE_TOOLS=1 LAB_FAKE_PRICES=1 LAB_FAKE_SECURITY_FAIL=workspace-size-bounded
 export KATA_TEST_ROOT="$temporary_root"
 export KATA_TEST_LOG="$temporary_root/commands.log"
 export KATA_TEST_OWNER=owned
@@ -49,7 +53,7 @@ az() {
                 kataLabOwner: (if $owner == "owned" then .OwnershipToken else "foreign" end),
                 "azd-env-name":.AzdEnvironment}}' "$KATA_TEST_ROOT/.lab/state.json" ;;
         feature\ show\ *) echo Registered ;;
-        feature\ register\ *|provider\ register\ *|aks\ get-credentials\ *) ;;
+        feature\ register\ *|provider\ register\ *|aks\ get-credentials\ *|aks\ stop\ *|aks\ start\ *) ;;
         aks\ nodepool\ show\ *)
             echo '{"osSku":"AzureLinux","workloadRuntime":"KataVmIsolation","orchestratorVersion":"1.35.0","nodeImageVersion":"AKSAzureLinux-V3gen2-202611.13.0"}' ;;
         *) echo "Unexpected Azure command: $*" >&2; return 99 ;;
@@ -289,6 +293,35 @@ done
 if grep -q "$(jq -r .OwnershipToken "$temporary_root/.lab/state.json")" "$temporary_root/results/dashboard.html"; then
     echo 'Dashboard leaked the ownership token.' >&2; exit 1
 fi
+for pattern in '^sandbox policy +PASS' '^security: workspace-size-bounded +INFO'; do
+    grep -Eq "$pattern" <<< "$smoke_out" || { echo "Smoke output is missing $pattern" >&2; exit 1; }
+done
+
+# Live-experiment actions (shared Python module against its fake tools).
+grep -q 'Sandbox policy: 9 of 9 enforced checks passed' <<< "$(bash "$lab" security --yes)"
+grep -q 'enforced checks passed' <<< "$(LAB_ASSUME_YES=1 bash "$lab" security < /dev/null)"
+expect_failure 'Operation not approved' bash "$lab" blast-radius <<< 'n'
+grep -q 'DEMONSTRATED' <<< "$(bash "$lab" blast-radius --yes)"
+grep -q 'Requested 6 concurrent Kata v2 pods: 3 Ready, 3 not Ready' <<< "$(bash "$lab" concurrency --parallel 6 --yes)"
+grep -Eq 'kata-v1 +RuntimeClass overhead 600 MiB; 350 MiB per idle pod' <<< "$(bash "$lab" memory --parallel 2 --yes)"
+agent_out="$(bash "$lab" agent-loop --yes)"
+grep -q 'PASS injected-ticket' <<< "$agent_out"
+grep -q 'not an LLM' <<< "$agent_out"
+cold_before="$(find "$temporary_root/results" -name 'cold-*-00.csv' | wc -l)"
+grep -q 'Fresh pool 1/1' <<< "$(bash "$lab" cold-repeat --iterations 3 --yes)"
+[[ "$(find "$temporary_root/results" -name 'cold-*-00.csv' | wc -l)" -eq $((cold_before + 1)) ]]
+expect_failure 'Operation not approved' bash "$lab" cold-repeat <<< 'n'
+capacity_out="$(bash "$lab" capacity --regions 'eastus2,nowhere')"
+grep -Eq 'eastus2 +yes' <<< "$capacity_out"
+grep -q 'VM size not offered' <<< "$capacity_out"
+: > "$KATA_TEST_LOG"
+bash "$lab" stop --yes
+bash "$lab" start --yes
+grep -q '^az aks stop ' "$KATA_TEST_LOG"
+grep -q '^az aks start ' "$KATA_TEST_LOG"
+: > "$KATA_TEST_LOG"
+expect_failure 'Operation not approved' bash "$lab" stop <<< 'n'
+if grep -q '^az aks stop ' "$KATA_TEST_LOG"; then echo 'Stop ran without approval.' >&2; exit 1; fi
 export KATA_TEST_FAIL=scenario-invoice-reconciliation
 expect_failure 'SMOKE FAILED' bash "$lab" smoke --iterations 3 --yes
 export KATA_TEST_FAIL=''
@@ -296,7 +329,7 @@ export KATA_TEST_FAIL=''
 bash "$lab" smoke --dry-run
 [[ ! -s "$KATA_TEST_LOG" ]]
 compare_out="$(bash "$lab" compare)"
-grep -q 'Median change cold -> template (client observed)' <<< "$compare_out"
+grep -q 'Client-observed medians not compared' <<< "$compare_out"
 grep -q 'fewer than 20 samples' <<< "$compare_out"
 grep -q 'No local kubeconfig' <<< "$(bash "$lab" status)"
 : > "$temporary_root/.lab/kubeconfig"

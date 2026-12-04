@@ -8,6 +8,8 @@
     "clusterName": { "value": "${KATA_CLUSTER_NAME}" },
     "kubernetesVersion": { "value": "${KATA_KUBERNETES_VERSION}" },
     "vmSize": { "value": "${KATA_VM_SIZE}" },
-    "ownershipToken": { "value": "${KATA_OWNERSHIP_TOKEN}" }
+    "ownershipToken": { "value": "${KATA_OWNERSHIP_TOKEN}" },
+    "budgetAmount": { "value": "${KATA_BUDGET_AMOUNT}" },
+    "budgetContactEmail": { "value": "${KATA_BUDGET_EMAIL}" }
   }
 }

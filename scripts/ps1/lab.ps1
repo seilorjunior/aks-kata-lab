@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('Preflight', 'Deploy', 'PrepareProvision', 'Configure', 'Verify', 'RunDemo', 'RunScenarios',
-        'Benchmark', 'Compare', 'Status', 'Subscriptions', 'Smoke', 'Dashboard', 'InitializeTemplate', 'Cleanup', 'GuardDown',
+        'Benchmark', 'Compare', 'Status', 'Subscriptions', 'Smoke', 'Dashboard', 'Security', 'BlastRadius', 'Concurrency',
+        'Memory', 'ColdRepeat', 'Capacity', 'AgentLoop', 'Stop', 'Start', 'InitializeTemplate', 'Cleanup', 'GuardDown',
         'FinalizeCleanup')]
     [string] $Action,
     [ValidateSet('auto', 'cold', 'template')]
@@ -16,13 +17,21 @@ param(
     [switch] $Check,
     [switch] $IncludeTemplate,
     [switch] $Yes,
-    [string] $Filter = ''
+    [string] $Filter = '',
+    [ValidateRange(0, 50)]
+    [int] $Parallel = 0,
+    [string] $Regions = '',
+    [ValidateRange(1, 5)]
+    [int] $Repeats = 1,
+    [ValidateSet('stub', 'openai')]
+    [string] $Provider = 'stub'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 # -Yes approves every prompt of this script (including privileged steps requested explicitly); azd may still ask.
-if ($Yes) { $ConfirmPreference = 'None' }
+# LAB_ASSUME_YES=1 does the same for unattended CI; never set it on a machine you use for anything else.
+if ($Yes -or $env:LAB_ASSUME_YES -eq '1') { $ConfirmPreference = 'None' }
 $projectRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $config = Get-Content -LiteralPath (Join-Path $projectRoot 'lab.config.json') -Raw | ConvertFrom-Json -AsHashtable
 $stateDirectory = Join-Path $projectRoot '.lab'
@@ -187,7 +196,8 @@ function Get-LatestBenchmark {
     $client = if ($rows[0].PSObject.Properties['ClientSeconds']) {
         Get-Stats @($rows | ForEach-Object { [double]$_.ClientSeconds })
     }
-    [pscustomobject]@{ Mode = $BenchmarkMode; File = $file.Name; Api = $stats; Client = $client; Node = $rows[0].NodeImage }
+    $harness = if ($rows[0].PSObject.Properties['Harness']) { $rows[0].Harness } else { '' }
+    [pscustomobject]@{ Mode = $BenchmarkMode; File = $file.Name; Api = $stats; Client = $client; Node = $rows[0].NodeImage; Harness = $harness }
 }
 
 function Write-Comparison {
@@ -200,6 +210,7 @@ function Write-Comparison {
             Mean = '{0:N2}' -f $item.Api.Mean; Median = '{0:N2}' -f $item.Api.Median
             P95 = '{0:N2}' -f $item.Api.P95; Min = '{0:N2}' -f $item.Api.Min; Max = '{0:N2}' -f $item.Api.Max
             ClientMedian = if ($item.Client) { '{0:N2}' -f $item.Client.Median } else { 'n/a' }
+            Harness = if ($item.Harness) { $item.Harness } else { 'unknown' }
             File = $item.File
         }
     }
@@ -211,15 +222,23 @@ function Write-Comparison {
     $delta = { param($a, $b) if ($a -eq 0) { 'n/a' } else { '{0:N0}%' -f (($b - $a) / $a * 100) } }
     Write-Host ("Median change cold -> template (API timestamps): {0} ({1:N2} s -> {2:N2} s)" -f
         (& $delta $cold.Api.Median $template.Api.Median), $cold.Api.Median, $template.Api.Median)
+    $sameHarness = $cold.Harness -and $cold.Harness -eq $template.Harness
     if ($cold.Client -and $template.Client) {
-        Write-Host ("Median change cold -> template (client observed): {0} ({1:N2} s -> {2:N2} s)" -f
-            (& $delta $cold.Client.Median $template.Client.Median), $cold.Client.Median, $template.Client.Median)
+        if ($sameHarness) {
+            Write-Host ("Median change cold -> template (client observed): {0} ({1:N2} s -> {2:N2} s)" -f
+                (& $delta $cold.Client.Median $template.Client.Median), $cold.Client.Median, $template.Client.Median)
+        }
+        else {
+            Write-Host ("Client-observed medians not compared: the runs came from different or unknown scripts " +
+                "(cold: '$($cold.Harness)', template: '$($template.Harness)'), so their kubectl overhead differs.")
+        }
     }
     if ($cold.Api.Samples -lt 20 -or $template.Api.Samples -lt 20) {
         Write-Host 'Caution: fewer than 20 samples in a mode; treat the result as indicative.'
     }
     if ([math]::Abs($cold.Api.Median - $template.Api.Median) -lt 1) {
-        Write-Host 'Caution: the median difference is below the 1 s API timestamp resolution; prefer the client-observed medians.'
+        Write-Host ('Caution: the median difference is below the 1 s API timestamp resolution; ' +
+            $(if ($sameHarness) { 'prefer the client-observed medians.' } else { 'rerun both modes with the same script for finer client-observed timing.' }))
     }
     if ($cold.Node -ne $template.Node) { Write-Host 'Caution: the two runs used different node images.' }
     Write-Host 'Client-observed time includes kubectl process overhead in both modes. This is one node, image-cache-warm.'
@@ -380,6 +399,30 @@ function Remove-Sessions {
         'app.kubernetes.io/part-of=kata-v2-lab', '--wait=true', '--timeout=180s') | Write-Host
 }
 
+function Get-PythonPath {
+    foreach ($candidate in @(Get-Command python3, python -ErrorAction SilentlyContinue)) {
+        # The Windows Store alias can exist without a working interpreter.
+        & $candidate.Source -c 'pass' 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { return $candidate.Source }
+    }
+    throw 'Install Python 3 to run this action.'
+}
+
+function Invoke-Experiment {
+    param([string] $Name, [string[]] $ExtraArguments = @(), [string] $Node = '')
+    $python = Get-PythonPath
+    $arguments = @('-B', (Join-Path $projectRoot 'demo\experiments.py'), $Name,
+        '--kubeconfig', $kubeconfig, '--namespace', $namespace, '--results', $resultsDirectory,
+        '--manifests', $manifestDirectory, '--pool', $config.KataPool, '--vm-size', $config.VmSize)
+    if ($Node) { $arguments += @('--node', $Node) }
+    if ($null -ne $script:state) {
+        $arguments += @('--subscription', $script:state.Subscription, '--resource-group', $config.ResourceGroup,
+            '--cluster', $config.ClusterName, '--location', $script:state.Location)
+    }
+    & $python @arguments @ExtraArguments | Write-Host
+    if ($LASTEXITCODE -ne 0) { throw "Experiment $Name failed (exit $LASTEXITCODE)." }
+}
+
 function Invoke-SmokeStep {
     param([string] $Name, [hashtable] $Parameters, [string] $Directory)
     $Parameters.Yes = $true
@@ -399,17 +442,20 @@ function Invoke-SmokeStep {
 
 if ($Action -eq 'Compare') { Write-Comparison; return }
 if ($Action -eq 'Dashboard') {
-    $python = foreach ($candidate in @(Get-Command python3, python -ErrorAction SilentlyContinue)) {
-        # The Windows Store alias can exist without a working interpreter.
-        & $candidate.Source -c 'pass' 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { $candidate.Source; break }
-    }
-    if (-not $python) { throw 'Install Python to build the dashboard.' }
+    $python = Get-PythonPath
     New-Item -ItemType Directory -Path $resultsDirectory -Force | Out-Null
     $dashboardFile = Join-Path $resultsDirectory 'dashboard.html'
     & $python -B (Join-Path $projectRoot 'demo\dashboard.py') --root $projectRoot --output $dashboardFile
     if ($LASTEXITCODE -ne 0) { throw 'Dashboard generation failed.' }
     Write-Host "Dashboard written to $dashboardFile"
+    return
+}
+if ($Action -eq 'Capacity') {
+    if (-not (Get-Command az -ErrorAction SilentlyContinue)) { throw 'Install az before running this action.' }
+    $capacityArguments = @()
+    if ($Regions) { $capacityArguments += @('--regions', $Regions) }
+    if (Test-Path -LiteralPath $stateFile) { Read-State }
+    Invoke-Experiment 'capacity' $capacityArguments
     return
 }
 if ($Action -eq 'Subscriptions') {
@@ -433,7 +479,7 @@ if ($Action -eq 'Subscriptions') {
 
 Assert-Tools
 if ($Action -notin @('Preflight', 'Deploy', 'PrepareProvision')) { Read-State }
-if ($Action -in @('Verify', 'RunDemo', 'RunScenarios', 'Benchmark', 'Smoke')) {
+if ($Action -in @('Verify', 'RunDemo', 'RunScenarios', 'Benchmark', 'Smoke', 'Security', 'Concurrency', 'Memory', 'AgentLoop')) {
     if (-not $PSCmdlet.ShouldProcess($namespace, 'Replace the disposable lab pods and run the selected exercise')) {
         return
     }
@@ -657,6 +703,7 @@ switch ($Action) {
                         NodeImage = (Invoke-Kube @('get', 'node', $node, '-o',
                             'jsonpath={.metadata.labels.kubernetes\.azure\.com/node-image-version}')) -join ''
                         ImageID = $pod.status.containerStatuses[0].imageID
+                        Harness = 'powershell'
                     })
                 }
                 Invoke-Kube @('-n', $namespace, 'delete', 'pod', $name, '--wait=true', '--timeout=180s') | Write-Host
@@ -679,6 +726,59 @@ switch ($Action) {
             $stats.Median, $stats.P95, $client.Median)
         Write-Host ('Seconds = API creation -> Pod Ready (timestamp precision ~1 s). ClientMedianSeconds = create -> ready as seen ' +
             'by this script, including kubectl overhead. Image-cache-warm, sequential, one node.')
+    }
+    'Security' {
+        $node = Assert-Runtime
+        Remove-Sessions
+        Invoke-Experiment 'security' @() $node
+    }
+    'Concurrency' {
+        $node = Assert-Runtime
+        Remove-Sessions
+        $extra = @(); if ($Parallel -gt 0) { $extra += @('--parallel', "$Parallel") }
+        Invoke-Experiment 'concurrency' $extra $node
+    }
+    'Memory' {
+        $node = Assert-Runtime
+        Remove-Sessions
+        $extra = @(); if ($Parallel -gt 0) { $extra += @('--parallel', "$Parallel") }
+        Invoke-Experiment 'memory' $extra $node
+    }
+    'AgentLoop' {
+        $node = Assert-Runtime
+        Remove-Sessions
+        Invoke-Experiment 'agent-loop' @('--provider', $Provider) $node
+    }
+    'BlastRadius' {
+        $node = Assert-Runtime
+        if (-not $PSCmdlet.ShouldProcess('namespace kata-lab-unsafe',
+            'Run PRIVILEGED pods (normal and Kata) in a separate namespace and read the first 2 KiB of host disk partitions from the normal pod')) { break }
+        Remove-Sessions
+        Invoke-Experiment 'blast-radius' @() $node
+    }
+    'ColdRepeat' {
+        $node = Assert-Runtime
+        Assert-Ownership
+        if (-not $PSCmdlet.ShouldProcess($config.ClusterName,
+            "Add a temporary billable Kata node pool $Repeats time(s), measure cold starts on it, and delete it each time")) { break }
+        Remove-Sessions
+        Invoke-Experiment 'cold-repeat' @('--repeats', "$Repeats", '--iterations', "$Iterations") $node
+    }
+    'Stop' {
+        Assert-Ownership
+        if ($PSCmdlet.ShouldProcess($config.ClusterName, 'Stop the AKS cluster (compute billing stops; storage and the control plane tier keep their cost)')) {
+            Invoke-Az @('aks', 'stop', '-g', $config.ResourceGroup, '-n', $config.ClusterName)
+            Write-Host 'Cluster stopped. Run Start to resume it. Disks and public IP still bill.'
+        }
+    }
+    'Start' {
+        Assert-Ownership
+        if ($PSCmdlet.ShouldProcess($config.ClusterName, 'Start the stopped AKS cluster (node compute billing resumes)')) {
+            Invoke-Az @('aks', 'start', '-g', $config.ResourceGroup, '-n', $config.ClusterName)
+            Invoke-Az @('aks', 'get-credentials', '-g', $config.ResourceGroup, '-n', $config.ClusterName,
+                '--file', $kubeconfig, '--overwrite-existing', '-o', 'none')
+            Write-Host 'Cluster started and kubeconfig refreshed. Run Status, then Smoke.'
+        }
     }
     'Status' {
         Write-Host ("Lab {0} in {1} ({2}); subscription {3}; azd environment {4}." -f $script:state.ClusterName,
@@ -743,6 +843,15 @@ switch ($Action) {
 
         $run = Invoke-SmokeStep -Name 'demo' -Parameters @{ Action = 'RunDemo'; Check = $true } -Directory $smokeDirectory
         & $addRow 'coding demo' $(if ($run.Ok) { 'PASS' } else { 'FAIL' }) $(if ($run.Ok) { 'two failures, then two passes' } else { & $lastLine $run })
+
+        $run = Invoke-SmokeStep -Name 'security' -Parameters @{ Action = 'Security' } -Directory $smokeDirectory
+        $policy = @($run.Lines | Where-Object { $_ -like 'Sandbox policy:*' })
+        & $addRow 'sandbox policy' $(if ($run.Ok) { 'PASS' } else { 'FAIL' }) $(if ($policy) { $policy[0] -replace '^Sandbox policy: ', '' } else { & $lastLine $run })
+        foreach ($line in @($run.Lines | Where-Object { $_ -match '^(FAIL|INFO) \S+:' })) {
+            $word, $rest = $line -split ' ', 2
+            $label, $detail = $rest -split ': ', 2
+            & $addRow "security: $label" $word $detail
+        }
 
         $benchmarks = [System.Collections.Generic.List[hashtable]]::new()
         $benchmarks.Add(@{ Name = 'benchmark'; Parameters = @{ Action = 'Benchmark'; Mode = 'auto'; Iterations = $Iterations } })

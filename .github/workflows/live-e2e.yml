@@ -1,0 +1,108 @@
+name: Live end-to-end (manual, costs money)
+
+# Runs the REAL lab on Azure: azd provision, the Bash smoke test, the dashboard, then azd down.
+# It never runs automatically. Read docs/live-ci.md for the one-time OIDC setup before using it.
+on:
+  workflow_dispatch:
+    inputs:
+      location:
+        description: Azure region (must have Kata v2 and quota; see the Capacity action)
+        default: eastus2
+      iterations:
+        description: Benchmark samples (3-100)
+        default: '10'
+      include_template:
+        description: Also run the privileged template step and compare cold vs template
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: live-e2e
+  cancel-in-progress: false
+
+jobs:
+  live:
+    if: ${{ vars.AZURE_CLIENT_ID != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # Protect this environment with required reviewers so a run cannot start without a human approving the cost.
+    environment: live-azure
+    env:
+      AZURE_ENV_NAME: kata-ci-${{ github.run_id }}
+      AZURE_LOCATION: ${{ inputs.location }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      LAB_ASSUME_YES: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Azure/setup-azd@v2
+
+      - name: Sign in to Azure with OIDC (no stored secret)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign in azd with the same federated identity
+        run: >
+          azd auth login --client-id "$AZURE_CLIENT_ID" --tenant-id "$AZURE_TENANT_ID"
+          --federated-credential-provider github
+
+      - name: Show tool versions
+        run: |
+          az version --query '"azure-cli"' -o tsv
+          azd version
+          kubectl version --client
+          jq --version
+          python3 --version
+
+      - name: Create the azd environment
+        run: >
+          azd env new "$AZURE_ENV_NAME" --subscription "$AZURE_SUBSCRIPTION_ID"
+          --location "$AZURE_LOCATION" --no-prompt
+
+      - name: Provision (hooks approve through LAB_ASSUME_YES)
+        run: azd provision --no-prompt
+
+      - name: Smoke test (Bash scripts, real cluster)
+        run: |
+          flags=(--iterations "${{ inputs.iterations }}" --yes)
+          if [[ "${{ inputs.include_template }}" == "true" ]]; then flags+=(--include-template); fi
+          bash scripts/bash/lab.sh smoke "${flags[@]}"
+
+      - name: Build the dashboard
+        if: ${{ always() }}
+        run: bash scripts/bash/lab.sh dashboard
+
+      - name: Upload results (no kubeconfig, no azd environment)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-results-${{ github.run_id }}
+          path: results/
+          if-no-files-found: ignore
+
+      - name: Tear down
+        if: ${{ always() }}
+        run: azd down --force --purge --no-prompt --environment "$AZURE_ENV_NAME"
+
+      - name: Safety net, delete the resource group if it still exists and is tagged for this run
+        if: ${{ always() }}
+        run: |
+          group=rg-kata-v2-lab
+          if [[ "$(az group exists -n "$group")" == "true" ]]; then
+            tag="$(az group show -n "$group" --query 'tags."azd-env-name"' -o tsv)"
+            if [[ "$tag" == "$AZURE_ENV_NAME" ]]; then
+              echo "azd down left $group behind; deleting it (tag matches this run)."
+              az group delete -n "$group" --yes
+            else
+              echo "::warning::$group exists but is not tagged for this run (tag='$tag'); leaving it alone. Check Azure."
+            fi
+          fi
