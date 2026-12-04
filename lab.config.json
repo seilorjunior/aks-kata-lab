@@ -1,0 +1,9 @@
+{
+  "ResourceGroup": "rg-kata-v2-lab",
+  "ClusterName": "aks-kata-v2-lab",
+  "Location": "eastus2",
+  "KubernetesVersion": "",
+  "VmSize": "Standard_D4ads_v6",
+  "KataPool": "kata",
+  "Namespace": "kata-lab"
+}

@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: kata-lab-template-init
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: kata-v2-lab
+spec:
+  selector:
+    matchLabels:
+      app: kata-lab-template-init
+  template:
+    metadata:
+      labels:
+        app: kata-lab-template-init
+    spec:
+      automountServiceAccountToken: false
+      hostPID: true
+      nodeSelector:
+        kubernetes.azure.com/agentpool: kata
+        kubernetes.azure.com/kata-vm-isolation-v2: "true"
+      tolerations:
+        - key: kata-lab
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      initContainers:
+        - name: initialize
+          image: mcr.microsoft.com/azurelinux/base/core:3.0
+          securityContext:
+            privileged: true
+            runAsUser: 0
+          command:
+            - /bin/bash
+            - -ec
+            - |
+              tdnf install -y util-linux
+              exec nsenter --target=1 --mount --uts --ipc --net --pid \
+                --root=/proc/1/root --wd=/ -- /bin/bash -ec '
+                  config=/usr/share/defaults/kata-containers/configuration-clh-azure-runtime-rs-v2.toml
+                  directory=/run/vc/vm/template
+                  test -r "$config"
+                  command -v kata-ctl
+                  exec 9>/run/kata-lab-template.lock
+                  flock --exclusive 9
+                  if test -f "$directory/memory" &&
+                     test -f "$directory/state.json" &&
+                     test -f "$directory/config.json"; then
+                    echo "Template already initialized."
+                  elif mountpoint -q "$directory" ||
+                       { test -d "$directory" && test -n "$(ls -A "$directory")"; }; then
+                    echo "Incomplete template: inspect the node manually before retrying." >&2
+                    exit 1
+                  else
+                    kata-ctl --config "$config" factory init
+                  fi
+                  test -s "$directory/memory"
+                  test -s "$directory/state.json"
+                  test -s "$directory/config.json"
+                '
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+      containers:
+        - name: initialized
+          image: registry.k8s.io/pause:3.10
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 1m
+              memory: 4Mi
+            limits:
+              memory: 16Mi

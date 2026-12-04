@@ -1,0 +1,100 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: normal
+  namespace: kata-lab
+  labels:
+    app.kubernetes.io/part-of: kata-v2-lab
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.azure.com/agentpool: kata
+  tolerations:
+    - key: kata-lab
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10000
+    runAsGroup: 10000
+    fsGroup: 10000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: session
+      image: python:3.13-slim
+      imagePullPolicy: IfNotPresent
+      command: ["python", "-u", "-c", "import time; print('ready', flush=True); time.sleep(86400)"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: "1"
+          memory: 2Gi
+        limits:
+          cpu: "2"
+          memory: 2Gi
+      volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+  volumes:
+    - name: workspace
+      emptyDir:
+        medium: Memory
+        sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: guest-a
+  namespace: kata-lab
+  labels:
+    app.kubernetes.io/part-of: kata-v2-lab
+spec:
+  runtimeClassName: kata-vm-isolation-v2
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.azure.com/agentpool: kata
+  tolerations:
+    - key: kata-lab
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10000
+    runAsGroup: 10000
+    fsGroup: 10000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: session
+      image: python:3.13-slim
+      imagePullPolicy: IfNotPresent
+      command: ["python", "-u", "-c", "import time; print('ready', flush=True); time.sleep(86400)"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: "1"
+          memory: 2Gi
+        limits:
+          cpu: "2"
+          memory: 2Gi
+      volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+  volumes:
+    - name: workspace
+      emptyDir:
+        medium: Memory
+        sizeLimit: 128Mi

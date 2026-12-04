@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+name: aks-kata-v2-lab
+infra:
+  provider: bicep
+  path: infra
+hooks:
+  preprovision:
+    windows:
+      shell: pwsh
+      run: ./scripts/ps1/lab.ps1 -Action PrepareProvision
+      interactive: true
+    posix:
+      shell: sh
+      run: bash ./scripts/bash/lab.sh prepare-provision
+      interactive: true
+  postprovision:
+    windows:
+      shell: pwsh
+      run: ./scripts/ps1/lab.ps1 -Action Configure
+      interactive: true
+    posix:
+      shell: sh
+      run: bash ./scripts/bash/lab.sh configure
+      interactive: true
+  predown:
+    windows:
+      shell: pwsh
+      run: ./scripts/ps1/lab.ps1 -Action GuardDown
+      interactive: true
+    posix:
+      shell: sh
+      run: bash ./scripts/bash/lab.sh guard-down
+      interactive: true
+  postdown:
+    windows:
+      shell: pwsh
+      run: ./scripts/ps1/lab.ps1 -Action FinalizeCleanup
+      interactive: true
+    posix:
+      shell: sh
+      run: bash ./scripts/bash/lab.sh finalize-cleanup
+      interactive: true

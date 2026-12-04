@@ -1,0 +1,40 @@
+# Contributing
+
+Thanks for helping improve this lab. It is a small, opinionated project, so please keep changes focused.
+
+## Ground rules
+
+- **Both shells stay equivalent.** A behavior change in `scripts/ps1/lab.ps1` needs the matching change in
+  `scripts/bash/lab.sh` (and the reverse), with tests in both offline suites.
+- **No silent fallbacks.** Fail with an actionable message instead of guessing a subscription, region, or
+  cleanup target. Destructive or billable steps must stay behind an explicit approval.
+- **Honest claims.** Do not present preview behavior, one-node measurements, or deterministic tools as
+  production guarantees or as LLM agent behavior.
+- **Never commit** `.azure/`, `.lab/`, or `results/`, and never add subscription IDs, tokens, or customer data.
+
+## Run the checks (no Azure needed)
+
+```powershell
+.\scripts\ps1\test-offline.ps1
+python -B -m unittest discover -s tests -p "test_*.py" -v
+bicep build .\infra\main.bicep --stdout | Out-Null
+```
+
+```bash
+bash scripts/bash/test-offline.sh
+python3 -B -m unittest discover -s tests -p "test_*.py" -v
+```
+
+`.sh` files must use LF line endings (enforced by `.gitattributes`). The same checks run in GitHub Actions on
+Windows and Ubuntu.
+
+## Changing the five workloads
+
+Update `demo/scenarios.py`, `demo/fixtures.json`, and `demo/expected.json` together. A Python test verifies
+that the golden results match the real reports, and the README walkthrough for that example must change
+with them.
+
+## Pull requests
+
+Describe what you ran. Say clearly which parts were verified only offline and which against a real cluster,
+and include the region, Kubernetes version, and node image for any live result.

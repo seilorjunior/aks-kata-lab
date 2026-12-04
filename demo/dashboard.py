@@ -1,0 +1,370 @@
+"""Build a self-contained HTML dashboard from the lab's local results.
+
+Usage: dashboard.py --root PROJECT_ROOT --output FILE.html
+
+Reads .lab/state.json, the newest results/smoke-*/summary.json, the newest cold and
+template benchmark CSVs, the newest results/scenarios-* reports, results/coding-task.json,
+and docs/architecture.svg. Anything missing is shown as "not available yet". The page has
+no scripts and makes no network requests.
+"""
+import argparse
+import csv
+import html
+import json
+import math
+import re
+import statistics
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCENARIOS = {
+    "invoice-reconciliation": ("Invoice reconciliation", "invoices",
+                               ["invoice_id", "currency", "paid", "balance", "status"]),
+    "incident-triage": ("Incident triage", "services",
+                        ["service", "requests", "server_errors", "error_rate_percent", "p95_latency_ms", "needs_review"]),
+    "sales-analysis": ("Sales analysis", "regions",
+                       ["region", "currency", "previous_revenue", "current_revenue", "change", "growth_percent"]),
+    "ticket-routing": ("Support-ticket routing", "routes",
+                       ["ticket_id", "queue", "priority", "reason", "human_review_required"]),
+    "change-validation": ("Configuration-change validation", "violations", None),
+}
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def newest(directory, pattern):
+    items = sorted(directory.glob(pattern)) if directory.is_dir() else []
+    return items[-1] if items else None
+
+
+def stats(values):
+    if not values:
+        return None
+    ordered = sorted(values)
+    return {"n": len(ordered), "mean": statistics.mean(ordered), "median": statistics.median(ordered),
+            "p95": ordered[math.ceil(0.95 * len(ordered)) - 1], "min": ordered[0], "max": ordered[-1]}
+
+
+def load_benchmark(results, mode):
+    path = newest(results, f"{mode}-*.csv")
+    if path is None:
+        return None
+    with path.open(newline="", encoding="utf-8-sig") as stream:
+        rows = list(csv.DictReader(stream))
+    if not rows:
+        return None
+    api = [float(row["Seconds"]) for row in rows]
+    client = [float(row["ClientSeconds"]) for row in rows] if "ClientSeconds" in rows[0] else []
+    return {"mode": mode, "file": path.name, "api": api, "client": client, "api_stats": stats(api),
+            "client_stats": stats(client), "node_image": rows[0].get("NodeImage", "")}
+
+
+def load_data(root):
+    results = root / "results"
+    data = {"state": None, "smoke": None, "smoke_dir": None, "bench": {}, "scenarios": {}, "scenarios_dir": None,
+            "coding": None, "svg": None}
+    state_file = root / ".lab" / "state.json"
+    if state_file.is_file():
+        data["state"] = read_json(state_file)
+    smoke_dir = newest(results, "smoke-*")
+    while smoke_dir is not None and not (smoke_dir / "summary.json").is_file():
+        older = sorted(p for p in results.glob("smoke-*") if p.name < smoke_dir.name and (p / "summary.json").is_file())
+        smoke_dir = older[-1] if older else None
+    if smoke_dir is not None:
+        data["smoke"] = read_json(smoke_dir / "summary.json")
+        data["smoke_dir"] = smoke_dir.name
+    for mode in ("cold", "template"):
+        data["bench"][mode] = load_benchmark(results, mode)
+    scenario_dir = newest(results, "scenarios-*")
+    if scenario_dir is not None:
+        data["scenarios_dir"] = scenario_dir.name
+        for name in SCENARIOS:
+            report = scenario_dir / f"{name}.json"
+            if report.is_file():
+                data["scenarios"][name] = read_json(report)
+    coding = results / "coding-task.json"
+    if coding.is_file():
+        data["coding"] = read_json(coding)
+    svg = root / "docs" / "architecture.svg"
+    if svg.is_file():
+        text = svg.read_text(encoding="utf-8")
+        data["svg"] = re.sub(r"^<\?xml[^>]*\?>\s*", "", text)
+    return data
+
+
+def badge(result):
+    css = {"PASS": "pass", "FAIL": "fail"}.get(str(result).upper(), "neutral")
+    return f'<span class="badge {css}">{esc(result)}</span>'
+
+
+def card(label, value, note="", css=""):
+    return (f'<div class="kpi {css}"><div class="kpi-label">{esc(label)}</div>'
+            f'<div class="kpi-value">{esc(value)}</div><div class="kpi-note">{esc(note)}</div></div>')
+
+
+def table(rows, columns, headers=None):
+    head = "".join(f"<th>{esc(h)}</th>" for h in (headers or columns))
+    body = ""
+    for row in rows:
+        cells = "".join(f"<td>{esc('' if row.get(c) is None else row.get(c))}</td>" for c in columns)
+        body += f"<tr>{cells}</tr>"
+    return f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+
+
+def strip_chart(series, title, unit):
+    """Dots in run order per mode with a median line; series maps a label to a list of values."""
+    width, height, left, right, top, bottom = 560, 280, 54, 16, 34, 40
+    values = [v for items in series.values() for v in items]
+    if not values:
+        return ""
+    ceiling = max(values) * 1.15 or 1.0
+    plot_w, plot_h = width - left - right, height - top - bottom
+    colors = {"cold": "#d97706", "template": "#7c3aed"}
+    band = plot_w / len(series)
+    parts = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{esc(title)}">',
+             f'<text x="{left}" y="20" class="chart-title">{esc(title)}</text>']
+    for step in range(5):
+        value = ceiling * step / 4
+        y = top + plot_h - plot_h * step / 4
+        parts.append(f'<line x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}" class="grid"/>')
+        parts.append(f'<text x="{left - 6}" y="{y + 4:.1f}" text-anchor="end" class="axis">{value:.1f}</text>')
+    parts.append(f'<text x="14" y="{top + plot_h / 2:.0f}" class="axis" transform="rotate(-90 14 {top + plot_h / 2:.0f})" '
+                 f'text-anchor="middle">{esc(unit)}</text>')
+    for index, (label, items) in enumerate(series.items()):
+        color = colors.get(label, "#2563eb")
+        x0 = left + band * index
+        for point, value in enumerate(items):
+            x = x0 + band * (point + 0.5) / len(items)
+            y = top + plot_h - plot_h * value / ceiling
+            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{color}" fill-opacity="0.75">'
+                         f'<title>{esc(label)} #{point + 1}: {value:.2f} s</title></circle>')
+        median = statistics.median(items)
+        y = top + plot_h - plot_h * median / ceiling
+        parts.append(f'<line x1="{x0 + 8:.1f}" y1="{y:.1f}" x2="{x0 + band - 8:.1f}" y2="{y:.1f}" '
+                     f'stroke="{color}" stroke-width="2.5"/>')
+        parts.append(f'<text x="{x0 + band / 2:.1f}" y="{height - 14}" text-anchor="middle" class="axis-label">'
+                     f'{esc(label)} (n={len(items)}, median {median:.2f})</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def percent_change(before, after):
+    if not before:
+        return "n/a"
+    return f"{round((after - before) / before * 100):+d}%"
+
+
+def headline(name, result):
+    if name == "invoice-reconciliation":
+        counts = result.get("status_counts", {})
+        return (f'{counts.get("settled", 0)} settled · {counts.get("underpaid", 0)} underpaid · '
+                f'{counts.get("overpaid", 0)} overpaid · {len(result.get("payment_exceptions", []))} payment exceptions')
+    if name == "incident-triage":
+        services = result.get("services", [])
+        flagged = [s for s in services if s.get("needs_review")]
+        names = ", ".join(f'{s["service"]} ({s["error_rate_percent"]}% errors, p95 {s["p95_latency_ms"]} ms)' for s in flagged)
+        return f"{len(flagged)} of {len(services)} services need review" + (f": {names}" if names else "")
+    if name == "sales-analysis":
+        parts = []
+        for region in result.get("regions", []):
+            growth = region.get("growth_percent")
+            parts.append(f'{region["region"]} {"no baseline" if growth is None else f"{growth:+.0f}%"}')
+        return " · ".join(parts) + f' · {len(result.get("excluded_order_ids", []))} cancelled order excluded'
+    if name == "ticket-routing":
+        queues = {}
+        for route in result.get("routes", []):
+            queues[route["queue"]] = queues.get(route["queue"], 0) + 1
+        return " · ".join(f"{queue}: {count}" for queue, count in sorted(queues.items())) + " (all need human review)"
+    if name == "change-validation":
+        return (f'decision {result.get("decision")} · {len(result.get("violations", []))} violations · '
+                f'applied: {str(result.get("applied")).lower()}')
+    return ""
+
+
+def render_scenarios(data, verdicts):
+    if not data["scenarios"]:
+        return '<p class="empty">No workload reports found yet. Run RunScenarios or Smoke.</p>'
+    cards = []
+    for name, (title, key, columns) in SCENARIOS.items():
+        report = data["scenarios"].get(name)
+        if report is None:
+            continue
+        result = report.get("result", {})
+        if columns:
+            detail = table(result.get(key, []), columns)
+        else:
+            items = "".join(f"<li>{esc(v)}</li>" for v in result.get(key, []))
+            detail = f'<ul class="violations">{items}</ul>'
+        verdict = badge(verdicts[name]) if name in verdicts else ""
+        cards.append(
+            f'<article class="scenario"><h3>{esc(title)} {verdict}</h3>'
+            f'<p class="headline">{esc(headline(name, result))}</p>{detail}'
+            f'<p class="meta">pod {esc(report.get("session", ""))} · guest kernel {esc(report.get("kernel", ""))}</p></article>')
+    return f'<div class="grid-wide">{"".join(cards)}</div>'
+
+
+def build(data):
+    smoke = data["smoke"]
+    steps = smoke["steps"] if smoke else []
+    verdicts = {s["step"].split(": ", 1)[1]: s["result"] for s in steps if s["step"].startswith("scenario: ")}
+    passed = sum(1 for s in steps if s["result"] == "PASS")
+    isolation = next((s for s in steps if s["step"] == "isolation"), None)
+    kernels = re.search(r"host kernel: (.+?);\s*guest kernel: (.+)$", isolation["detail"]) if isolation else None
+    cold, template = data["bench"].get("cold"), data["bench"].get("template")
+    state = data["state"] or {}
+    lab = (f'{state.get("ClusterName", "?")} in {state.get("ResourceGroup", "?")} ({state.get("Location", "?")}) · '
+           f'azd environment {state.get("AzdEnvironment", "?")}') if state else "No local lab state found"
+    generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    kpis = []
+    if smoke:
+        ok = smoke["passed"]
+        kpis.append(card("Smoke test", "PASSED" if ok else "FAILED", f"{passed} of {len(steps)} checks passed",
+                         "good" if ok else "bad"))
+    else:
+        kpis.append(card("Smoke test", "not run", "run the Smoke action"))
+    if kernels:
+        kpis.append(card("Kernel separation", "guest ≠ host", "different kernels on the same node", "good"))
+    scenario_total = len(SCENARIOS)
+    matched = sum(1 for v in verdicts.values() if v == "PASS")
+    kpis.append(card("Workloads matching expected results", f"{matched} of {scenario_total}",
+                     "demo/expected.json", "good" if matched == scenario_total else ""))
+    if cold and cold["api_stats"]:
+        kpis.append(card("Cold start (median)", f'{cold["api_stats"]["median"]:.2f} s', f'{cold["api_stats"]["n"]} samples'))
+    if template and template["api_stats"]:
+        kpis.append(card("Template start (median)", f'{template["api_stats"]["median"]:.2f} s',
+                         f'{template["api_stats"]["n"]} samples'))
+    if cold and template and cold["api_stats"] and template["api_stats"]:
+        kpis.append(card("Median change", percent_change(cold["api_stats"]["median"], template["api_stats"]["median"]),
+                         "cold → template (API timestamps)", "good"))
+
+    if steps:
+        run_time = re.sub(r"[.][0-9]+", "", str(smoke.get("generated_utc", "")))
+        rows = "".join(f'<tr><td>{esc(s["step"])}</td><td>{badge(s["result"])}</td><td>{esc(s["detail"])}</td></tr>'
+                       for s in steps)
+        smoke_table = (f'<table><thead><tr><th>Step</th><th>Result</th><th>Detail</th></tr></thead><tbody>{rows}</tbody></table>'
+                       f'<p class="meta">Run {esc(run_time)} · {esc(data["smoke_dir"])} · '
+                       f'{esc(smoke.get("iterations", ""))} benchmark samples requested</p>')
+    else:
+        smoke_table = '<p class="empty">No smoke results yet. Run the Smoke action to populate this dashboard.</p>'
+
+    isolation_html = ""
+    if kernels:
+        isolation_html = (f'<div class="grid-2"><div class="kernel host"><div class="kpi-label">Host / normal pod</div>'
+                          f'<code>{esc(kernels.group(1))}</code></div>'
+                          f'<div class="kernel guest"><div class="kpi-label">Kata v2 guest microVM</div>'
+                          f'<code>{esc(kernels.group(2))}</code></div></div>'
+                          f'<p class="meta">{esc(isolation["detail"].split(";")[0])}. A different kernel string and a private '
+                          f'workspace are demonstrations, not proof against kernel or hypervisor exploits.</p>')
+    else:
+        isolation_html = '<p class="empty">Kernel details appear after a passing isolation check.</p>'
+
+    charts, bench_rows = "", []
+    for item in (cold, template):
+        if item:
+            s, c = item["api_stats"], item["client_stats"]
+            bench_rows.append({"mode": item["mode"], "samples": s["n"], "mean": f'{s["mean"]:.2f}',
+                               "median": f'{s["median"]:.2f}', "p95": f'{s["p95"]:.2f}', "min": f'{s["min"]:.2f}',
+                               "max": f'{s["max"]:.2f}', "client median": f'{c["median"]:.2f}' if c else "n/a",
+                               "file": item["file"]})
+    api_series = {m["mode"]: m["api"] for m in (cold, template) if m}
+    client_series = {m["mode"]: m["client"] for m in (cold, template) if m and m["client"]}
+    if api_series:
+        charts = (f'<div class="grid-2"><div class="chart">{strip_chart(api_series, "Pod start: API timestamps", "seconds")}</div>'
+                  f'<div class="chart">{strip_chart(client_series, "Pod start: client observed", "seconds") if client_series else ""}</div></div>'
+                  + table(bench_rows, ["mode", "samples", "mean", "median", "p95", "min", "max", "client median", "file"])
+                  + '<p class="meta">API timestamps have about one-second resolution, so a 2 s versus 1 s result is coarse. '
+                    'Client-observed time includes kubectl overhead in both modes. One node, image-cache-warm, sequential. '
+                    'The 42% and 29% figures in the source article are workload-specific, not thresholds.</p>')
+        if any(m and m["api_stats"]["n"] < 20 for m in (cold, template)):
+            charts += '<p class="caution">Fewer than 20 samples in a mode: treat the comparison as indicative.</p>'
+    else:
+        charts = '<p class="empty">No benchmark CSVs found yet.</p>'
+
+    coding_html = '<p class="empty">No coding demo result yet.</p>'
+    if data["coding"]:
+        c = data["coding"]
+        coding_html = (f'<p class="headline">{esc(c.get("task", ""))}: exit code {esc(c.get("before_exit_code"))} before repair, '
+                       f'{esc(c.get("after_exit_code"))} after, {esc(c.get("tests"))} tests.</p>'
+                       f'<p class="meta">Two failing tests are intentional; the repaired run must pass. This simulates an agent tool, '
+                       f'not an LLM.</p>')
+
+    architecture = f'<div class="arch">{data["svg"]}</div>' if data["svg"] else '<p class="empty">docs/architecture.svg not found.</p>'
+    comparison = ""
+    if smoke and smoke.get("comparison"):
+        text = smoke["comparison"].replace("\r\n", "\n").replace("\r", "\n")
+        text = re.sub(r"\n{2,}", "\n", text).strip()
+        comparison = f"<pre>{esc(text)}</pre>"
+
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kata v2 lab dashboard</title>
+<style>
+:root {{ --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --bg:#f8fafc; --good:#15803d; --bad:#b91c1c; --accent:#7c3aed; }}
+* {{ box-sizing:border-box; }}
+body {{ margin:0; font:15px/1.5 "Segoe UI",Arial,sans-serif; color:var(--ink); background:var(--bg); }}
+header {{ padding:28px 32px 20px; background:#0f172a; color:#fff; }}
+header h1 {{ margin:0 0 4px; font-size:26px; }} header p {{ margin:0; color:#cbd5e1; }}
+main {{ max-width:1180px; margin:0 auto; padding:24px 20px 48px; }}
+section {{ margin:0 0 28px; padding:22px; background:#fff; border:1px solid var(--line); border-radius:12px; }}
+h2 {{ margin:0 0 14px; font-size:19px; }} h3 {{ margin:0 0 6px; font-size:16px; }}
+.kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-bottom:24px; }}
+.kpi {{ padding:14px 16px; background:#fff; border:1px solid var(--line); border-radius:12px; }}
+.kpi.good {{ border-left:5px solid var(--good); }} .kpi.bad {{ border-left:5px solid var(--bad); }}
+.kpi-label {{ font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }}
+.kpi-value {{ font-size:24px; font-weight:700; }} .kpi-note {{ font-size:12px; color:var(--muted); }}
+table {{ width:100%; border-collapse:collapse; font-size:13.5px; margin:8px 0; }}
+th,td {{ padding:6px 9px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }}
+th {{ background:#f1f5f9; font-weight:600; }}
+.badge {{ display:inline-block; padding:1px 9px; border-radius:999px; font-size:12px; font-weight:700; }}
+.badge.pass {{ background:#dcfce7; color:var(--good); }} .badge.fail {{ background:#fee2e2; color:var(--bad); }}
+.badge.neutral {{ background:#e2e8f0; color:var(--muted); }}
+.grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:16px; }}
+.grid-wide {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(520px,1fr)); gap:16px; }}
+.scenario {{ padding:14px 16px; border:1px solid var(--line); border-radius:10px; overflow-x:auto; }}
+.headline {{ margin:4px 0 8px; font-weight:600; }} .meta {{ color:var(--muted); font-size:12.5px; margin:8px 0 0; }}
+.empty {{ color:var(--muted); font-style:italic; }} .caution {{ color:#92400e; background:#fef3c7; padding:8px 12px; border-radius:8px; }}
+.kernel {{ padding:14px 16px; border-radius:10px; border:1px solid var(--line); }}
+.kernel.guest {{ background:#ede9fe; border-color:#c4b5fd; }} .kernel.host {{ background:#e5e7eb; }}
+.chart svg {{ width:100%; height:auto; }} .chart-title {{ font-weight:700; font-size:13px; fill:var(--ink); }}
+.grid {{ stroke:#e2e8f0; stroke-width:1; }} .axis {{ font-size:10.5px; fill:var(--muted); }} .axis-label {{ font-size:11px; fill:var(--ink); }}
+.arch svg {{ width:100%; height:auto; }} pre {{ background:#f1f5f9; padding:12px; border-radius:8px; overflow-x:auto; font-size:12.5px; }}
+ul.violations {{ margin:6px 0 0 18px; padding:0; }}
+footer {{ text-align:center; color:var(--muted); font-size:12.5px; padding-bottom:30px; }}
+</style></head><body>
+<header><h1>Kata v2 lab dashboard</h1><p>{esc(lab)} · generated {esc(generated)}</p></header>
+<main>
+<div class="kpis">{"".join(kpis)}</div>
+<section><h2>Smoke test steps</h2>{smoke_table}</section>
+<section><h2>Isolation</h2>{isolation_html}</section>
+<section><h2>Five practical workloads</h2>{render_scenarios(data, verdicts)}
+<p class="meta">Deterministic Python tools on synthetic fixtures, executed in a fresh Kata v2 pod each. No LLM, no live integrations. {esc(data["scenarios_dir"] or "")}</p></section>
+<section><h2>Coding warm-up</h2>{coding_html}</section>
+<section><h2>Startup: cold vs template</h2>{charts}{comparison}</section>
+<section><h2>Architecture</h2>{architecture}</section>
+</main>
+<footer>Public preview feature. Results come from one disposable node and are not a production claim. Generated by demo/dashboard.py from local files.</footer>
+</body></html>
+"""
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    page = build(load_data(args.root.resolve()))
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(page, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,37 @@
+name: Offline tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python workload, golden-result and dashboard tests
+        run: python -B -m unittest discover -s tests -p "test_*.py" -v
+      - name: PowerShell offline suite
+        shell: pwsh
+        run: ./scripts/ps1/test-offline.ps1
+      - name: Bicep compiles
+        shell: pwsh
+        run: az bicep build --file infra/main.bicep --stdout | Out-Null
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python workload, golden-result and dashboard tests
+        run: python3 -B -m unittest discover -s tests -p "test_*.py" -v
+      - name: Bash offline suite
+        run: bash scripts/bash/test-offline.sh

@@ -1,0 +1,97 @@
+{
+  "invoice-reconciliation": {
+    "scenario": "invoice-reconciliation",
+    "execution": "deterministic-tool",
+    "result": {
+      "invoices": [
+        {"invoice_id": "INV-001", "currency": "USD", "paid": "125.50", "balance": "0.00", "status": "settled"},
+        {"invoice_id": "INV-002", "currency": "USD", "paid": "180.00", "balance": "20.00", "status": "underpaid"},
+        {"invoice_id": "INV-003", "currency": "EUR", "paid": "0.00", "balance": "75.00", "status": "underpaid"},
+        {"invoice_id": "INV-004", "currency": "USD", "paid": "60.00", "balance": "-10.00", "status": "overpaid"}
+      ],
+      "payment_exceptions": [
+        {"payment_id": "PAY-004", "reason": "currency_mismatch"},
+        {"payment_id": "PAY-006", "reason": "unknown_invoice"}
+      ],
+      "status_counts": {"settled": 1, "underpaid": 2, "overpaid": 1}
+    }
+  },
+  "incident-triage": {
+    "scenario": "incident-triage",
+    "execution": "deterministic-tool",
+    "result": {
+      "services": [
+        {
+          "service": "catalog", "requests": 2, "server_errors": 0, "error_rate_percent": 0.0,
+          "p95_latency_ms": 90, "needs_review": false, "evidence_request_ids": []
+        },
+        {
+          "service": "checkout", "requests": 4, "server_errors": 2, "error_rate_percent": 50.0,
+          "p95_latency_ms": 2400, "needs_review": true, "evidence_request_ids": ["REQ-002", "REQ-003"]
+        }
+      ],
+      "action": "review evidence; no remediation executed"
+    }
+  },
+  "sales-analysis": {
+    "scenario": "sales-analysis",
+    "execution": "deterministic-tool",
+    "result": {
+      "regions": [
+        {
+          "region": "central", "currency": "USD", "previous_revenue": "0.00", "current_revenue": "150.00",
+          "change": "150.00", "growth_percent": null
+        },
+        {
+          "region": "east", "currency": "USD", "previous_revenue": "800.00", "current_revenue": "600.00",
+          "change": "-200.00", "growth_percent": -25.0
+        },
+        {
+          "region": "west", "currency": "USD", "previous_revenue": "1000.00", "current_revenue": "1250.00",
+          "change": "250.00", "growth_percent": 25.0
+        }
+      ],
+      "excluded_order_ids": ["ORD-003"]
+    }
+  },
+  "ticket-routing": {
+    "scenario": "ticket-routing",
+    "execution": "deterministic-tool",
+    "result": {
+      "routes": [
+        {"ticket_id": "TICKET-001", "queue": "incident-response", "priority": "high",
+         "reason": "keyword rule: availability", "human_review_required": true},
+        {"ticket_id": "TICKET-002", "queue": "billing", "priority": "normal",
+         "reason": "keyword rule: billing", "human_review_required": true},
+        {"ticket_id": "TICKET-003", "queue": "identity-support", "priority": "normal",
+         "reason": "keyword rule: access", "human_review_required": true},
+        {"ticket_id": "TICKET-004", "queue": "human-triage", "priority": "normal",
+         "reason": "no matching rule", "human_review_required": true},
+        {"ticket_id": "TICKET-005", "queue": "billing", "priority": "normal",
+         "reason": "keyword rule: billing", "human_review_required": true}
+      ],
+      "action": "routing suggestions only; no ticket updated"
+    }
+  },
+  "change-validation": {
+    "scenario": "change-validation",
+    "execution": "deterministic-tool",
+    "result": {
+      "violations": [
+        "At least two replicas are required.",
+        "Pin the image to a sha256 digest.",
+        "The workload must run as non-root.",
+        "Privilege escalation must be disabled.",
+        "Memory limit must be between 128 and 2048 MiB."
+      ],
+      "decision": "blocked",
+      "applied": false
+    }
+  },
+  "coding-task": {
+    "task": "repair calculator.add",
+    "before_exit_code": 1,
+    "after_exit_code": 0,
+    "tests": 2
+  }
+}
