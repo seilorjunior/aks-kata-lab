@@ -14,7 +14,7 @@ Kata v2 is a **public preview**, not a production recommendation.
 | --- | --- |
 | Real Azure run | Run end to end on **one** AKS cluster (`eastus2`, Kubernetes 1.37, node image `202611.13.0`) with the PowerShell scripts: deployment, isolation check, all five workloads, coding demo, cold and template benchmarks, status, subscriptions, and dashboard. |
 | Bash scripts | Tested **only against mocks** (Ubuntu under WSL), never against a real cluster. Treat them as equivalent by design, not by live evidence. |
-| CI | A GitHub Actions workflow runs the offline suites on Windows and Ubuntu. Check the badge above for the current state. |
+| CI | A GitHub Actions workflow runs the offline suites (Python, PowerShell, Bash, Bicep build) on Windows and Ubuntu; the first run passed. These suites use mocks and contact no Azure resource. See the badge above for the current state. |
 | Benchmark | One node, one region, image-cache-warm, sequential, API timestamps with ~1 s resolution, and the cold run used 10 samples while the template run used 30. The roughly 50% median improvement seen there is **indicative, not a guarantee**; the source article's 42% and 29% figures are likewise workload-specific. |
 | Isolation | Different kernels and private workspaces are **demonstrated**, not proven against kernel or hypervisor exploits. |
 | Workloads | Deterministic Python tools on synthetic data. **No LLM, no live integrations, no prompt-injection evaluation.** |
@@ -722,7 +722,7 @@ Both suites also run the real Python workloads through mocked Kubernetes transpo
 
 PowerShell checks also exercise all five scenario selections, fresh Kata pod creation, input/report export, single-scenario execution, and failed-pod retention using mocks. Python tests execute all five real processing functions and CLI paths against fixture expectations and edge cases, verify that [demo/expected.json](demo/expected.json) matches the real reports, and test the dashboard generator (real scenario reports in; HTML escaping, no scripts or external requests, no subscription ID or ownership token, graceful handling of missing results, and a failed smoke shown as failed). No Azure resource or live business system is contacted by either test suite.
 
-[.github/workflows/offline-tests.yml](.github/workflows/offline-tests.yml) runs the Python tests plus the PowerShell suite and a Bicep build on Windows, and the Python tests plus the Bash suite on Ubuntu, for every push and pull request. It has not been run on GitHub yet.
+[.github/workflows/offline-tests.yml](.github/workflows/offline-tests.yml) runs the Python tests plus the PowerShell suite and a Bicep build on Windows, and the Python tests plus the Bash suite on Ubuntu, for every push and pull request. The first run on GitHub passed on both runners.
 
 On Linux/macOS, `bash scripts/bash/test-offline.sh` checks the native Bash lifecycle and executes the five actual Python workloads through mocked Kubernetes transport in a temporary workspace. It also checks context/ownership rejection, retry state, failure retention, template/cold-baseline protection, and cleanup. Cloud calls are intercepted; temporary files are removed at exit.
 
