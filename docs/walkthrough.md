@@ -1,4 +1,4 @@
-# aks-kata-dojo: five practical Kata v2 isolation katas on AKS
+# aks-kata-lab: five practical Kata v2 isolation katas on AKS
 
 [English landing page](../README.md) | [Guia em português](walkthrough.pt-BR.md)
 
@@ -10,7 +10,7 @@ and opt-in failure-recovery exercises are documented in [experiments](experiment
 and [live CI](live-ci.md) as those changes land. They have no new live-verification
 claim here; the historical timings below measure Pod Ready, not application readiness.
 
-[![Offline tests](https://github.com/seilorjunior/aks-kata-dojo/actions/workflows/offline-tests.yml/badge.svg)](https://github.com/seilorjunior/aks-kata-dojo/actions/workflows/offline-tests.yml)
+[![Offline tests](https://github.com/seilorjunior/aks-kata-lab/actions/workflows/offline-tests.yml/badge.svg)](https://github.com/seilorjunior/aks-kata-lab/actions/workflows/offline-tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../LICENSE)
 
 A disposable, Azure Developer CLI (`azd`) lab for [Agents on AKS, part I](https://blog.aks.azure.com/2026/11/30/kata-v2), with PowerShell and native Bash exercises.

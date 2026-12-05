@@ -1,4 +1,4 @@
-# aks-kata-dojo: cinco katas práticas de isolamento Kata v2 no AKS
+# aks-kata-lab: cinco katas práticas de isolamento Kata v2 no AKS
 
 [Página inicial em português](../README.pt-BR.md) | [Detailed English guide](walkthrough.md)
 

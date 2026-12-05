@@ -1,8 +1,8 @@
-# aks-kata-dojo: laboratório de isolamento Kata v2 no AKS
+# aks-kata-lab: laboratório de isolamento Kata v2 no AKS
 
 [English](README.md) | [Passo a passo em português](docs/walkthrough.pt-BR.md) | [Guia detalhado em inglês](docs/walkthrough.md)
 
-[Testes offline](https://github.com/seilorjunior/aks-kata-dojo/actions/workflows/offline-tests.yml) | [Licença MIT](LICENSE)
+[Testes offline](https://github.com/seilorjunior/aks-kata-lab/actions/workflows/offline-tests.yml) | [Licença MIT](LICENSE)
 
 Laboratório descartável com Azure Developer CLI (`azd`) para [Agents on AKS, part I](https://blog.aks.azure.com/2026/11/30/kata-v2), com exercícios PowerShell e Bash. **Kata v2 está em preview público; não é uma recomendação para produção.**
 
