@@ -11,6 +11,7 @@ cp -- "$root/demo/scenarios.py" "$root/demo/fixtures.json" "$root/demo/coding-ta
     "$root/demo/expected.json" "$root/demo/check_expected.py" "$root/demo/dashboard.py" \
     "$root/demo/labkit.py" "$root/demo/experiments.py" "$root/demo/agent_loop.py" "$root/demo/fake_tools.py" \
     "$root/demo/security-checks.py" "$root/demo/blast-radius.py" "$temporary_root/demo/"
+cp -- "$root/demo/recovery.py" "$temporary_root/demo/"
 # The Python experiments run against a built-in fake kubectl/az (demo/fake_tools.py), never a real cluster.
 export LAB_FAKE_TOOLS=1 LAB_FAKE_PRICES=1 LAB_FAKE_SECURITY_FAIL=workspace-size-bounded
 export KATA_TEST_ROOT="$temporary_root"
@@ -311,6 +312,11 @@ cold_before="$(find "$temporary_root/results" -name 'cold-*-00.csv' | wc -l)"
 grep -q 'Fresh pool 1/1' <<< "$(bash "$lab" cold-repeat --iterations 3 --yes)"
 [[ "$(find "$temporary_root/results" -name 'cold-*-00.csv' | wc -l)" -eq $((cold_before + 1)) ]]
 expect_failure 'Operation not approved' bash "$lab" cold-repeat <<< 'n'
+grep -q 'Completed 3 same-node cold/template pairs' <<< "$(bash "$lab" paired-benchmark --repeats 3 --iterations 3 --yes)"
+grep -q 'PASS memory-exhaustion' <<< "$(bash "$lab" failure-recovery --recovery safe --yes)"
+grep -q 'PASS node-replacement' <<< "$(bash "$lab" failure-recovery --recovery node --yes)"
+expect_failure 'Operation not approved' bash "$lab" paired-benchmark <<< 'n'
+expect_failure 'Operation not approved' bash "$lab" failure-recovery --recovery node <<< 'n'
 capacity_out="$(bash "$lab" capacity --regions 'eastus2,nowhere')"
 grep -Eq 'eastus2 +yes' <<< "$capacity_out"
 grep -q 'VM size not offered' <<< "$capacity_out"
@@ -347,4 +353,10 @@ bash "$lab" cleanup --yes
 export KATA_TEST_EXISTS=false
 bash "$lab" finalize-cleanup
 [[ ! -f "$temporary_root/.lab/state.json" ]]
+export KATA_RESOURCE_GROUP=rg-offline-unique-run KATA_CLUSTER_NAME=aks-offline-unique-run
+bash "$lab" prepare-provision --yes
+jq -e '.ResourceGroup == "rg-offline-unique-run" and .ClusterName == "aks-offline-unique-run"' \
+    "$temporary_root/.lab/state.json" >/dev/null
+expect_failure 'differs from the recorded deployment' env KATA_RESOURCE_GROUP=rg-another-run bash "$lab" guard-down --yes
+bash "$lab" finalize-cleanup
 echo 'Bash offline lifecycle, five workflows, coding demo, isolation commands, benchmark CSVs, safeguards, and failure retention passed.'

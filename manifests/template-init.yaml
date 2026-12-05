@@ -26,7 +26,7 @@ spec:
           effect: NoSchedule
       initContainers:
         - name: initialize
-          image: mcr.microsoft.com/azurelinux/base/core:3.0
+          image: mcr.microsoft.com/azurelinux/base/core:3.0@sha256:d0364d7a968b9f88631fd0c84b007339d9598b5fcdb2e9bfda0a8c898f7ba742
           securityContext:
             privileged: true
             runAsUser: 0
@@ -64,7 +64,7 @@ spec:
               memory: 128Mi
       containers:
         - name: initialized
-          image: registry.k8s.io/pause:3.10
+          image: registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
           securityContext:
             runAsNonRoot: true
             runAsUser: 65534

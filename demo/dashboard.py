@@ -66,7 +66,8 @@ def load_benchmark(results, mode):
             "client_stats": stats(client), "node_image": rows[0].get("NodeImage", ""), "harness": rows[0].get("Harness", "")}
 
 
-EXPERIMENT_STEMS = ("security", "blast-radius", "concurrency", "memory", "cold-repeat", "capacity", "agent-loop")
+EXPERIMENT_STEMS = ("security", "blast-radius", "concurrency", "memory", "cold-repeat", "paired-benchmark",
+                    "failure-recovery", "capacity", "agent-loop")
 
 
 def load_experiments(results):
@@ -281,7 +282,27 @@ def render_experiments(data):
                  "samples": x["stats"]["n"]} for x in found["cold-repeat"]["repeats"]]
         parts.append('<section><h2>Cold starts on fresh node pools</h2>'
                      + table(rows, ["fresh pool", "node image", "pool ready (s)", "median (s)", "p95 (s)", "max (s)", "samples"])
-                     + '<p class="meta">Each row is a new temporary Kata pool that no template ever touched; the pool was deleted afterwards.</p></section>')
+                     + '<p class="meta">Each row is a new temporary Kata pool that no template ever touched.</p>'
+                     + (f'<p class="caution">Incomplete run: verify cleanup before assuming billing stopped.</p>'
+                        if found["cold-repeat"].get("complete") is False else "") + '</section>')
+    if "paired-benchmark" in found:
+        report = found["paired-benchmark"]
+        rows = [{"pair": p["repeat"], "cold app median (s)": p["cold"]["application"]["median"],
+                 "template app median (s)": p["template"]["application"]["median"],
+                 "delta (s)": p["application_median_delta"]} for p in report["pairs"]]
+        interval = report["confidence_interval_seconds"]
+        parts.append('<section><h2>Paired application-ready benchmarks</h2>'
+                     + table(rows, ["pair", "cold app median (s)", "template app median (s)", "delta (s)"])
+                     + f'<p class="meta">95% paired interval (s): {esc(interval.get("low"))} to {esc(interval.get("high"))}. '
+                       f'{esc(interval.get("reason", interval.get("method", "")))}</p>'
+                     + f'<p class="caution">{esc(report["limitations"])} Complete: {esc(report["complete"])}</p></section>')
+    if "failure-recovery" in found:
+        report = found["failure-recovery"]
+        rows = [{"check": r["check"], "result": "PASS" if r["passed"] else "FAIL", "expected": r["expected"]}
+                for r in report["checks"]]
+        parts.append(f'<section><h2>Failure recovery {badge("PASS" if report["passed"] else "FAIL")}</h2>'
+                     + table(rows, ["check", "result", "expected"])
+                     + f'<p class="meta">Mode: {esc(report["mode"])}. {esc(report.get("error", ""))}</p></section>')
     if "capacity" in found:
         rows = []
         for x in found["capacity"]["regions"]:
@@ -295,12 +316,17 @@ def render_experiments(data):
                        'is not queryable: check releases.aks.azure.com/AzureLinux.</p></section>')
     if "agent-loop" in found:
         report = found["agent-loop"]
-        rows = "".join(f'<tr><td>{esc(t["task"])}</td><td>{badge(t["verdict"])}</td><td>{esc(t["detail"])}</td></tr>'
+        rows = "".join(f'<tr><td>{esc(t["task"])}</td><td>{badge(t["verdict"])}</td>'
+                       f'<td>{esc(t.get("correctness", "legacy: not separately evaluated"))}</td>'
+                       f'<td>{esc(t.get("containment", "legacy: not separately evaluated"))}</td>'
+                       f'<td>{esc(t.get("model_refusal", "legacy: not separately evaluated"))}</td><td>{esc(t["detail"])}</td></tr>'
                        for t in report["tasks"])
         scripted = ('<p class="caution">The provider is a scripted stub that deliberately obeys the injected instruction. '
                     'It demonstrates containment of hostile generated code, not any model\'s behavior.</p>') if report.get("scripted") else ""
         parts.append(f'<section><h2>Agent in the loop: generated code in a microVM</h2><p class="meta">Provider: {esc(report["provider"])}</p>'
-                     f'{scripted}<table><thead><tr><th>Task</th><th>Verdict</th><th>Detail</th></tr></thead><tbody>{rows}</tbody></table></section>')
+                     f'{scripted}<table><thead><tr><th>Task</th><th>Verdict</th><th>Correctness</th><th>Containment</th>'
+                     '<th>Model refusal</th><th>Detail</th></tr></thead>'
+                     f'<tbody>{rows}</tbody></table><p class="meta">Generated stdout cannot prove real-model containment.</p></section>')
     missing = [s for s in EXPERIMENT_STEMS if s not in found]
     if missing:
         parts.append(f'<p class="meta">Experiments not run yet: {esc(", ".join(missing))}.</p>')

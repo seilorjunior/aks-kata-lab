@@ -38,3 +38,14 @@ with them.
 
 Describe what you ran. Say clearly which parts were verified only offline and which against a real cluster,
 and include the region, Kubernetes version, and node image for any live result.
+
+## Reproducibility and evidence
+
+Keep action references pinned to full commit SHAs and workload/initializer image references pinned to registry-verified
+digests. Pinning a new image is not proof that it runs on AKS: report offline and live verification separately.
+Review Dependabot proposals; do not merge an update merely because its tag is newer.
+
+New experiment outputs must retain failed/partial evidence and distinguish task correctness, model refusal and
+containment. Do not infer containment from generated stdout, or confidence from correlated pod samples on one node.
+Releases may publish only the bundled synthetic sample dashboard and verification metadata, never a developer's
+live results, kubeconfig, ownership state, Azure environment or model credentials.

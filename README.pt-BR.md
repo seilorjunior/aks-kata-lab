@@ -1,167 +1,136 @@
-# aks-kata-dojo: cinco katas práticas de isolamento Kata v2 no AKS
+# aks-kata-dojo: laboratório de isolamento Kata v2 no AKS
 
-English: veja o [README.md](README.md) (guia completo em inglês).
+[English](README.md) | [Passo a passo em português](docs/walkthrough.pt-BR.md) | [Guia detalhado em inglês](docs/walkthrough.md)
 
-Laboratório descartável com Azure Developer CLI (`azd`) para o artigo [Agents on AKS, part I](https://blog.aks.azure.com/2026/11/30/kata-v2), com scripts em PowerShell e Bash. O Kata v2 está em **preview público**; este laboratório não é uma recomendação para produção.
+[Testes offline](https://github.com/seilorjunior/aks-kata-dojo/actions/workflows/offline-tests.yml) | [Licença MIT](LICENSE)
 
-> **Projeto comunitário independente.** Não é um produto oficial da Microsoft nem tem vínculo ou aval dela. Ele cria recursos do Azure que geram cobrança na *sua* assinatura; o custo e a limpeza (`azd down`) são de sua responsabilidade. Licença [MIT](LICENSE), fornecido como está.
+Laboratório descartável com Azure Developer CLI (`azd`) para [Agents on AKS, part I](https://blog.aks.azure.com/2026/11/30/kata-v2), com exercícios PowerShell e Bash. **Kata v2 está em preview público; não é uma recomendação para produção.**
 
-## O que o laboratório mostra
+> Projeto comunitário independente, sem vínculo ou aval da Microsoft. Cria recursos com cobrança na sua assinatura. Use uma assinatura dedicada e fora de produção e faça a limpeza com `azd down`. Leia [SECURITY.md](SECURITY.md) antes de aprovar operações privilegiadas.
 
-1. Um contêiner Linux comum e um pod Kata v2 usam kernels diferentes no mesmo nó.
-2. Duas sessões Kata têm áreas de trabalho em memória separadas.
-3. Uma ferramenta determinística de código escreve código com defeito, roda dois testes que falham, corrige e roda de novo dentro de uma microVM.
-4. Tempo de inicialização sequencial de pods antes e depois de inicializar um template de VM por nó.
-5. Cinco fluxos de trabalho práticos, cada um em um pod Kata v2 novo, com entrada e resultado exportados como evidência.
+## O que você pode experimentar
 
-O exercício de código **simula a execução de ferramentas de um agente**; não é um agente com LLM.
+Verifique a separação dos kernels e das áreas de trabalho, execute cinco ferramentas Python determinísticas em microVMs novas, acompanhe um ciclo de testes com falha/correção e compare inicializações frias/com template. As entradas são sintéticas; os cinco fluxos usam **nenhum LLM ou integração real**.
 
-## Limitações (leia antes de usar)
+| Fluxo | Resultado nos dados de exemplo | Detalhes |
+| --- | --- | --- |
+| Conciliação de faturas | 1 quitada, 2 pagas a menos, 1 paga a mais; 2 exceções | [Guia PT](docs/walkthrough.pt-BR.md#os-cinco-fluxos), [exemplo EN](docs/walkthrough.md#example-1-invoice-reconciliation) |
+| Triagem de incidentes | Checkout: 50% de erros 5xx, p95 de 2400 ms | [Guia PT](docs/walkthrough.pt-BR.md#os-cinco-fluxos), [exemplo EN](docs/walkthrough.md#example-2-incident-triage) |
+| Análise de vendas | West +25%, east -25%; central sem base anterior | [Guia PT](docs/walkthrough.pt-BR.md#os-cinco-fluxos), [exemplo EN](docs/walkthrough.md#example-3-sales-analysis) |
+| Roteamento de chamados | 5 sugestões por palavra-chave, com revisão humana | [Guia PT](docs/walkthrough.pt-BR.md#os-cinco-fluxos), [exemplo EN](docs/walkthrough.md#example-4-support-ticket-routing) |
+| Revisão de configuração | 5 violações; `blocked`, `applied: false` | [Guia PT](docs/walkthrough.pt-BR.md#os-cinco-fluxos), [exemplo EN](docs/walkthrough.md#example-5-configuration-change-validation) |
 
-| Área | Situação |
-| --- | --- |
-| Execução real no Azure | Rodou de ponta a ponta em **um** cluster AKS (`eastus2`, Kubernetes 1.37, imagem de nó `202611.13.0`) com os scripts PowerShell. |
-| Scripts Bash | O smoke completo em Bash passou contra um cluster real, mas **a partir do Git Bash no Windows**. Em Linux/macOS nativos, os scripts Bash foram testados **somente com mocks** (Ubuntu no WSL). |
-| Benchmark | Um nó, uma região, sequencial, timestamps da API com resolução de ~1 s, amostra pequena. **Não afirmamos que o template seja mais rápido**: dois pools frios novos deram medianas de 1,0 s e 2,0 s contra 1,0 s com template, e a diferença não é distinguível (veja [docs/experiments.md](docs/experiments.md)). |
-| Isolamento | Kernels diferentes e áreas de trabalho privadas são **demonstrados**, não provados contra exploits de kernel ou hipervisor. |
-| Workloads | Ferramentas Python determinísticas com dados sintéticos. **Sem LLM nos cinco fluxos, sem integrações reais.** O laço de agente opcional (`AgentLoop`) usa um stub roteirizado (não é um LLM) ou o seu próprio endpoint compatível com OpenAI (não testado contra um modelo real). A resistência de qualquer modelo a prompt injection **não é avaliada**. |
-| Preview | Exige recurso de preview registrado, Kubernetes 1.34+, imagem recente do Azure Linux e VM com virtualização aninhada. Disponibilidade varia por região e cota. |
+É possível [executar os cinco fluxos localmente sem Azure](docs/walkthrough.md#run-the-same-tools-locally-no-azure-required), mas isso não demonstra isolamento Kata. A [demonstração de código](docs/walkthrough.md#optional-original-coding-warm-up) simula ferramentas de um agente, não um agente com LLM.
 
-Use uma assinatura **dedicada e fora de produção**. A etapa de template executa um DaemonSet privilegiado como root no nó; leia o [SECURITY.md](SECURITY.md).
+## Arquitetura e decisões
+
+![Arquitetura: estação de trabalho, grupo dedicado, pools de sistema e Kata no AKS, microVMs e inicializador de template](docs/architecture.svg)
+
+- `azd` e Bicep criam AKS Base SKU / nível Free, com Azure CNI Overlay e Cilium.
+- Um nó Azure Linux de sistema e um nó Kata dedicado com taint; ambos usam `Standard_D4ads_v6` por padrão (8 vCPUs de cota regional/família no total).
+- Pods comuns usam o kernel do host; sessões Kata usam microVMs e áreas privadas em memória. A política do namespace bloqueia entrada/saída de rede.
+- Workloads sem root, raiz somente leitura e sem tokens de service account. O inicializador opcional é um **DaemonSet privilegiado como root no host**.
+- API pública sem restrição de IP; kubeconfig com credenciais sensíveis. Um nó por pool não oferece alta disponibilidade. Kata não fornece autorização ou aprovação de aplicações.
+
+[Arquitetura e escolhas completas (EN)](docs/walkthrough.md#architecture-and-decisions). Não use dados sensíveis nem versione `.azure/` ou `.lab/`.
 
 ## Pré-requisitos
 
-- Azure CLI **2.80.0 ou superior**, Azure Developer CLI (`azd`) e `kubectl`.
-- Python 3 (3.10+).
-- Windows: PowerShell 7.2+. Linux/macOS/WSL: Bash e `jq` (o smoke em Bash foi validado de verdade apenas via Git Bash no Windows).
-- Assinatura não produtiva onde você possa registrar recursos de preview, criar AKS e apagar o grupo de recursos do laboratório.
-- Cota de vCPU para dois nós `Standard_D4ads_v6` (8 vCPUs) na região escolhida.
+- Azure CLI **2.80.0+**, [azd](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd) e `kubectl` com diferença máxima de uma versão minor do servidor.
+- Windows: PowerShell 7.2+ e Python 3.10+. Linux/macOS/WSL: Bash 3.2+, `jq` 1.6+, Python 3.10+.
+- Permissões para registrar preview/providers, criar AKS/identidades e apagar o grupo dedicado; cota regional/família para os dois nós.
+- Kubernetes **1.34+**, registro de `KataVMIsolationV2Preview` **antes** de criar o pool Azure Linux Kata, imagem de nó **202611.13.0+** e VM AMD64 Gen2 com virtualização aninhada. Sem Arm64, FIPS, Trusted Launch ou NAP.
 
-No Windows, `python3` pode ser o atalho da Microsoft Store, que não executa; use `python`. Não misture ferramentas e kubeconfigs do Windows com os do WSL.
+Requisitos conferidos em **2026-12-04**. Confira novamente a [configuração oficial](https://learn.microsoft.com/azure/aks/use-pod-sandboxing?pivots=kata-vm-isolation-v2-preview), [limitações](https://learn.microsoft.com/azure/aks/considerations-pod-sandboxing) e [rollout de imagens](https://releases.aks.azure.com/AzureLinux). Cota não garante capacidade. [Pré-requisitos PT](docs/walkthrough.pt-BR.md#pré-requisitos) e [detalhes EN](docs/walkthrough.md#prerequisites).
 
-## Início rápido
+## Início rápido (cria recursos com cobrança)
+
+Execute na raiz do repositório. Ajuste [lab.config.json](lab.config.json) para nomes de grupo/cluster ainda não usados e tamanho da VM; mantenha namespace/pool se não ajustar os manifests. Use um ambiente azd por workspace. **Se já existe um ambiente, selecione-o em vez de criar outro.**
+
+PowerShell:
 
 ```powershell
 az login
-azd auth login          # azd login foi removido
-azd env new kata-lab
+azd auth login
 az account list -o table
-```
-
-A assinatura padrão do Azure CLI pode ser uma que você não consegue usar. Para achar uma em que você consegue implantar:
-
-```powershell
-.\scripts\ps1\lab.ps1 -Action Subscriptions -Filter 'dev'
-azd env set AZURE_SUBSCRIPTION_ID '<id da assinatura>'
-azd env set AZURE_LOCATION eastus2     # troque pela sua região; eastus2 é só um valor inicial
-```
-
-Se você não definir esses valores, o hook `preprovision` propõe a assinatura atual do Azure CLI (apenas se ela conseguir ler grupos de recursos) e a região de [lab.config.json](lab.config.json), e pede sua aprovação.
-
-```powershell
-azd up                                  # gera custo; leva vários minutos
+# Selecione a assinatura pretendida e utilizável:
+az account set --subscription '<id da assinatura>'
+azd env new kata-lab
+azd env set AZURE_SUBSCRIPTION_ID '<mesmo id da assinatura>'
+azd env set AZURE_LOCATION eastus2  # escolha uma região com rollout e capacidade
+.\scripts\ps1\lab.ps1 -Action Preflight
+azd up
 .\scripts\ps1\lab.ps1 -Action Smoke
 .\scripts\ps1\lab.ps1 -Action Dashboard
 azd down
 ```
 
+Bash:
+
 ```bash
+az login
+azd auth login
+az account list -o table
+az account set --subscription '<id da assinatura>'
+azd env new kata-lab
+azd env set AZURE_SUBSCRIPTION_ID '<mesmo id da assinatura>'
+azd env set AZURE_LOCATION eastus2  # escolha uma região com rollout e capacidade
+bash scripts/bash/lab.sh preflight
+azd up
 bash scripts/bash/lab.sh smoke
 bash scripts/bash/lab.sh dashboard
-```
-
-O `Smoke` pergunta uma vez e executa o teste de isolamento, as verificações de política do sandbox (`Security`), os cinco fluxos com resultados esperados, a demonstração de código e um benchmark, terminando em `SMOKE PASSED` ou `SMOKE FAILED`. Os logs ficam em `results/smoke-<timestamp>/`. Para um passo a passo curto, veja [docs/10-minute-start.md](docs/10-minute-start.md) (em inglês).
-
-## Principais ações
-
-Execute a partir da raiz do projeto.
-
-| Ação | PowerShell | Bash |
-| --- | --- | --- |
-| Smoke (teste de um comando) | `.\scripts\ps1\lab.ps1 -Action Smoke` | `bash scripts/bash/lab.sh smoke` |
-| Status e lembrete de cobrança | `.\scripts\ps1\lab.ps1 -Action Status` | `bash scripts/bash/lab.sh status` |
-| Achar assinatura utilizável | `.\scripts\ps1\lab.ps1 -Action Subscriptions -Filter <texto>` | `bash scripts/bash/lab.sh subscriptions --filter <texto>` |
-| Verificar kernel e área de trabalho | `.\scripts\ps1\lab.ps1 -Action Verify` | `bash scripts/bash/lab.sh verify` |
-| Cinco fluxos | `.\scripts\ps1\lab.ps1 -Action RunScenarios` | `bash scripts/bash/lab.sh run-scenarios` |
-| Demonstração de código | `.\scripts\ps1\lab.ps1 -Action RunDemo` | `bash scripts/bash/lab.sh run-demo` |
-| Benchmark (`auto`: frio antes do template, template depois) | `.\scripts\ps1\lab.ps1 -Action Benchmark` | `bash scripts/bash/lab.sh benchmark` |
-| Comparar a última execução fria e a de template | `.\scripts\ps1\lab.ps1 -Action Compare` | `bash scripts/bash/lab.sh compare` |
-| Inicializar o template (privilegiado) | `.\scripts\ps1\lab.ps1 -Action InitializeTemplate` | `bash scripts/bash/lab.sh initialize-template` |
-| Dashboard HTML | `.\scripts\ps1\lab.ps1 -Action Dashboard` | `bash scripts/bash/lab.sh dashboard` |
-
-Opções úteis:
-
-| Objetivo | PowerShell | Bash |
-| --- | --- | --- |
-| Aprovar os prompts do script | `-Yes` | `--yes` |
-| Conferir com [demo/expected.json](demo/expected.json) | `-Check` | `--check` |
-| Smoke também inicializa o template | `-IncludeTemplate` | `--include-template` |
-| Tamanho da amostra (3 a 100, padrão 30) | `-Iterations N` | `--iterations N` |
-| Um único fluxo | `-Scenario sales-analysis` | `--scenario sales-analysis` |
-
-Para uma linha de base fria repetível, faça o benchmark antes de inicializar o template. Depois dele, `-Mode auto` passa a medir o template; uma nova linha de base fria exige recriar o pool (ou o laboratório). Remover o DaemonSet não desfaz o template.
-
-## Os cinco fluxos
-
-Todos usam dados sintéticos e Python determinístico, executados em um pod Kata v2 novo, um de cada vez, sem acesso de rede.
-
-| Seletor | Pedido do usuário | Resultado esperado nos dados de exemplo |
-| --- | --- | --- |
-| `invoice-reconciliation` | Conciliar faturas com pagamentos recebidos | 1 quitada, 2 pagas a menos, 1 paga a mais; 2 exceções de pagamento (moeda divergente e fatura desconhecida) |
-| `incident-triage` | Qual serviço investigar a partir de um log de requisições | `checkout` com 50% de erros 5xx e p95 de 2400 ms é sinalizado; `catalog` não |
-| `sales-analysis` | Explicar a variação de receita por região, sem pedidos cancelados | West +25%, east -25%, central sem base anterior (crescimento `null`); pedido cancelado excluído |
-| `ticket-routing` | Sugerir fila e prioridade para chamados | 5 sugestões por palavra-chave, todas com revisão humana; indisponibilidade tem precedência sobre cobrança |
-| `change-validation` | Revisar uma configuração proposta antes da aprovação | 5 violações, decisão `blocked`, `applied: false` |
-
-São exemplos limitados, não produtos completos de contabilidade, observabilidade ou admissão de políticas. Os limites de incidente são regras fixas do laboratório, e o roteamento é por palavras-chave, sem compreensão semântica.
-
-## Experimentos e resultados
-
-Além do smoke, há experimentos que rodam pelo mesmo módulo Python testado ([demo/experiments.py](demo/experiments.py)), então PowerShell e Bash se comportam igual. Os resultados vão para `results/<experimento>-<timestamp>.json`. Detalhes e métodos: [docs/experiments.md](docs/experiments.md) (inglês).
-
-| Experimento | PowerShell | Bash | Efeito |
-| --- | --- | --- | --- |
-| Verificações de política do sandbox | `.\scripts\ps1\lab.ps1 -Action Security` | `bash scripts/bash/lab.sh security` | Substitui os pods descartáveis do laboratório |
-| Raio de explosão | `.\scripts\ps1\lab.ps1 -Action BlastRadius` | `bash scripts/bash/lab.sh blast-radius` | Roda pods **privilegiados** em outro namespace (pergunta antes) |
-| Densidade e concorrência | `.\scripts\ps1\lab.ps1 -Action Concurrency -Parallel 6` | `bash scripts/bash/lab.sh concurrency --parallel 6` | Substitui pods descartáveis |
-| Memória por pod ocioso | `.\scripts\ps1\lab.ps1 -Action Memory` | `bash scripts/bash/lab.sh memory` | Substitui pods descartáveis |
-| Partidas a frio repetidas | `.\scripts\ps1\lab.ps1 -Action ColdRepeat -Repeats 2` | `bash scripts/bash/lab.sh cold-repeat --repeats 2` | Cria e apaga um pool de nós **com cobrança** (pergunta antes) |
-| Capacidade e preço por região | `.\scripts\ps1\lab.ps1 -Action Capacity` | `bash scripts/bash/lab.sh capacity` | Somente leitura |
-| Agente no laço | `.\scripts\ps1\lab.ps1 -Action AgentLoop` | `bash scripts/bash/lab.sh agent-loop` | Substitui pods descartáveis |
-| Parar e iniciar o cluster | `.\scripts\ps1\lab.ps1 -Action Stop` / `Start` | `bash scripts/bash/lab.sh stop` / `start` | Para ou inicia o cluster (pergunta antes) |
-
-Principais resultados, todos de **um único cluster** (`eastus2`, Kubernetes 1.37, imagem de nó `202611.13.0`, dois nós `Standard_D4ads_v6`, 2026-12-04). Não são afirmações gerais, e o Kata v2 é preview.
-
-| Tema | Resultado |
-| --- | --- |
-| Política do sandbox | 9 de 9 verificações obrigatórias passaram (mais a de ingress). Achado informativo: o `sizeLimit` de 128 MiB do volume `/workspace` em memória **não é aplicado na escrita** dentro do guest Kata (uma escrita de 160 MiB funcionou; em um pod runc normal parou em ~127 MiB). Os limites reais são o limite de memória do pod (2 GiB) e a evicção do kubelet. |
-| Raio de explosão | Um pod normal privilegiado leu as partições NVMe do host; um pod Kata privilegiado não leu nenhuma. Os dois alcançaram o serviço de metadados nesse namespace (sem network policy), então quem bloqueia a rede é a política do namespace, não o Kata. Isso não prova que o hipervisor não possa ser escapado. |
-| Densidade | 3 pods Kata por nó de 4 vCPUs: cada guest pede 1 CPU, então de 6 pods pedidos 3 ficaram `Pending` (`Insufficient cpu`), como previsto. |
-| Memória por pod ocioso | runc 16 MiB, Kata v1 210 MiB, Kata v2 140 MiB. **Indicativo**: dois pods por runtime, um nó, resolução de ~15 s do metrics-server, sem repetição. O overhead do RuntimeClass (600 MiB contra 32 MiB) é contabilidade do scheduler, não RAM medida. |
-| Template é mais rápido? | **Não distinguível.** Dois pools frios novos deram medianas de 1,0 s e 2,0 s, e o template 1,0 s, com resolução de 1 s. A leitura anterior de "cerca de 50% mais rápido" foi forte demais. |
-| Custo | Cerca de US$ 0,46 por hora por dois nós em `eastus2` a preço de lista (US$ 0,228 por nó-hora), só computação; discos, balanceador e saída de rede também cobram. |
-
-Para pausar a cobrança de computação, use `Stop`; discos e IP público continuam cobrando. O fluxo de execução real no GitHub Actions é manual e está descrito em [docs/live-ci.md](docs/live-ci.md): ele foi escrito, mas **ainda não foi executado no GitHub**.
-
-## Custo e limpeza
-
-O laboratório cria dois nós `Standard_D4ads_v6` (um de sistema e um Kata) e recursos de rede. **Eles continuam gerando cobrança, mesmo parados, até o `azd down`.** O nível Free do AKS não torna nós nem rede gratuitos. Não há preços neste repositório; use a [calculadora de preços do Azure](https://azure.microsoft.com/pricing/calculator/).
-
-```powershell
 azd down
 ```
 
-O `azd down` apaga todo o grupo de recursos dedicado do laboratório, depois da sua aprovação. O registro do recurso de preview na assinatura é mantido de propósito. Confira no Azure que o grupo foi removido se o comando for interrompido.
+Se um comando falhar, pare e investigue antes de continuar. `eastus2` é um ponto de partida, não garantia de disponibilidade. Defina assinatura/região antes de provisionar. Preflight é somente leitura, mas não reserva capacidade; uma falha de implantação pode deixar recursos com cobrança. Não misture ferramentas/kubeconfigs do Windows com WSL; no Windows, use `python` se `python3` for o atalho da Microsoft Store.
+
+O `Smoke` executa isolamento, cinco verificações dos dados de exemplo, correção de código, política do sandbox e benchmark. Termina em `SMOKE PASSED` ou `SMOKE FAILED`; logs em `results/smoke-<timestamp>/`. **Não** inicializa o template sem `-IncludeTemplate` / `--include-template`. Meça o frio primeiro: remover o inicializador não restaura partidas frias.
+
+Para contexto, erros ou retomadas, veja [início rápido PT](docs/walkthrough.pt-BR.md#início-rápido), [implantação/recuperação EN](docs/walkthrough.md#2-deploy-costs-money) e [guia de 10 minutos EN](docs/10-minute-start.md).
+
+## Comandos e evidências
+
+| Objetivo | PowerShell | Bash |
+| --- | --- | --- |
+| Status e lembrete de cobrança | `.\scripts\ps1\lab.ps1 -Action Status` | `bash scripts/bash/lab.sh status` |
+| Encontrar assinatura utilizável | `.\scripts\ps1\lab.ps1 -Action Subscriptions -Filter 'dev'` | `bash scripts/bash/lab.sh subscriptions --filter 'dev'` |
+| Conferir os cinco fluxos | `.\scripts\ps1\lab.ps1 -Action RunScenarios -Check` | `bash scripts/bash/lab.sh run-scenarios --check` |
+| Benchmark (`auto`) | `.\scripts\ps1\lab.ps1 -Action Benchmark` | `bash scripts/bash/lab.sh benchmark` |
+| Benchmark pareado (pools com cobrança, template privilegiado) | `.\scripts\ps1\lab.ps1 -Action PairedBenchmark -Repeats 3 -Iterations 30` | `bash scripts/bash/lab.sh paired-benchmark --repeats 3 --iterations 30` |
+| Recuperação de falhas limitadas em pods (opt-in) | `.\scripts\ps1\lab.ps1 -Action FailureRecovery -Recovery safe` | `bash scripts/bash/lab.sh failure-recovery --recovery safe` |
+| Testes offline (sem Azure) | `.\scripts\ps1\test-offline.ps1` | `bash scripts/bash/test-offline.sh` |
+
+[Ações/opções PT](docs/walkthrough.pt-BR.md#principais-ações), [tabela completa EN](docs/walkthrough.md#script-layout-and-bash-equivalents), [inspeção de entradas/relatórios EN](docs/walkthrough.md#inputs-and-evidence) e [escopo da validação offline EN](docs/walkthrough.md#validation-status).
+
+### Dashboard
+
+O comando do início rápido gera `results/dashboard.html` com os resultados locais mais recentes, sem Azure ou requisições externas. Ausência de dados fica explícita. [Detalhes e captura de referência (EN)](docs/walkthrough.md#dashboard).
+
+## Custo e limpeza
+
+Preço de referência em **2026-12-04**: US$ 0,228 por nó-hora em `eastus2`, cerca de **US$ 0,46/hora pelos dois nós**, só computação. Discos, balanceador, IP público e saída de rede cobram à parte. AKS Free não torna esses recursos gratuitos. Consulte a [calculadora](https://azure.microsoft.com/pricing/calculator/) para preços atuais.
+
+`Stop` pausa a computação; discos/IP continuam cobrando. `azd down` apaga **todo o grupo dedicado**, após verificar propriedade/ambiente e pedir aprovação. Não inclua recursos de terceiros. Se houver interrupção, confira a exclusão e mantenha o estado de recuperação até confirmar. Registro de preview e resultados locais permanecem. [Limpeza PT](docs/walkthrough.pt-BR.md#custo-e-limpeza), [recuperação EN](docs/walkthrough.md#7-clean-up), [stop/start e orçamento EN](docs/experiments.md).
+
+## Limitações e resultados de referência
+
+Evidências de **um cluster em 2026-12-04**: `eastus2`, Kubernetes 1.37, imagem `202611.13.0`, dois nós `Standard_D4ads_v6`.
+
+| Área | Evidência e limite |
+| --- | --- |
+| Execução | PowerShell de ponta a ponta; smoke Bash real via Git Bash no Windows. Execução real em Linux/macOS nativos não verificada; testes offline usam mocks. |
+| Inicialização | Medianas frias históricas **1,0 s e 2,0 s**; template **1,0 s**, resolução de ~1 s. Ganho **não distinguível**. Medem Pod Ready, não prontidão da aplicação; os 42%/29% do artigo não foram reproduzidos. |
+| Isolamento/política | Separação demonstrada, não resistência a exploits. 9/9 verificações obrigatórias passaram; `sizeLimit` não foi imposto na escrita do guest (160 MiB escritos além de 128 MiB). |
+| Modelos | AgentLoop separa `correctness`, `containment` e `model_refusal`. Ignorar uma injeção é `NOT-EXERCISED`; stdout gerado não prova contenção de um modelo real (`UNVERIFIED`). Nenhum endpoint real está configurado ou modelo real foi validado. |
+| CI real | Workflow manual com aprovação; a documentação anterior registra que foi escrito, mas não executado no GitHub. |
+
+[Resultados detalhados PT](docs/walkthrough.pt-BR.md#experimentos-e-resultados). Consulte [experimentos](docs/experiments.md) para medições pareadas frio/template com prontidão da aplicação, avaliação separada do modelo e recuperação opcional de falhas; [CI real](docs/live-ci.md) para recursos exclusivos por execução e limpeza. Essas adições não ampliam a afirmação histórica de validação real; os comandos finais e suas evidências ficam nesses guias.
 
 ## Documentação
 
-- [docs/10-minute-start.md](docs/10-minute-start.md): início rápido (inglês)
-- [docs/known-issues.md](docs/known-issues.md): problemas conhecidos, causa e correção (inglês)
-- [docs/faq.md](docs/faq.md): perguntas frequentes (inglês)
-- [docs/experiments.md](docs/experiments.md): experimentos, métodos e resultados (inglês)
-- [docs/live-ci.md](docs/live-ci.md): fluxo manual de execução real no GitHub Actions, escrito e ainda não executado (inglês)
-- [docs/preview-watch.md](docs/preview-watch.md): o que pode mudar na disponibilidade geral e como reverificar (inglês)
-- [README.md](README.md): guia completo em inglês
-- [LICENSE](LICENSE) (MIT), [SECURITY.md](SECURITY.md) e [CONTRIBUTING.md](CONTRIBUTING.md)
-
-Documentação oficial: [Pod Sandboxing no AKS](https://learn.microsoft.com/azure/aks/use-pod-sandboxing) e [considerações e limitações](https://learn.microsoft.com/azure/aks/considerations-pod-sandboxing). Os requisitos foram conferidos nessas fontes em 4 de dezembro de 2026.
+- [Passo a passo PT](docs/walkthrough.pt-BR.md) e [guia detalhado EN](docs/walkthrough.md): instruções preservadas dos READMEs originais.
+- [Início de 10 minutos](docs/10-minute-start.md), [problemas conhecidos](docs/known-issues.md), [FAQ](docs/faq.md) (EN).
+- [Experimentos](docs/experiments.md): métodos, comandos, resultados e limites (EN).
+- [CI real](docs/live-ci.md): execução manual no Azure e aprovações (EN).
+- [Preview watch](docs/preview-watch.md): mudanças de disponibilidade e reverificação (EN).
+- [Segurança](SECURITY.md), [contribuição](CONTRIBUTING.md), [licença MIT](LICENSE).

@@ -103,7 +103,9 @@ class DashboardTests(unittest.TestCase):
                       "--cluster", "c", "--subscription", "s"]
             runs = [["security"], ["blast-radius"], ["concurrency", "--parallel", "6", "--timeout", "0"],
                     ["memory", "--parallel", "2", "--settle", "0", "--sample-interval", "0"],
-                    ["cold-repeat", "--iterations", "3", "--repeats", "2"], ["capacity", "--regions", "eastus2,nowhere"], ["agent-loop"]]
+                    ["cold-repeat", "--iterations", "3", "--repeats", "2"],
+                    ["paired-benchmark", "--iterations", "3", "--repeats", "3"], ["failure-recovery"],
+                    ["capacity", "--regions", "eastus2,nowhere"], ["agent-loop"]]
             for run in runs:
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(experiments.main([run[0], *common, *run[1:]], runner=FakeRunner()), 0, run)
@@ -114,7 +116,8 @@ class DashboardTests(unittest.TestCase):
         for expected in ("Sandbox policy: does it actually hold?", "badge neutral", "Blast radius: the same privileged pod",
                          "DEMONSTRATED", "Density and concurrency", "Predicted capacity", "Memory per idle pod", "kata-v1",
                          "Cold starts on fresh node pools", "Region capacity", "VM size not offered",
-                         "Agent in the loop", "scripted stub", "within the fresh-pool spread", "not a proven speed-up"):
+                         "Agent in the loop", "scripted stub", "within the fresh-pool spread", "not a proven speed-up",
+                         "Paired application-ready benchmarks", "Failure recovery", "Correctness", "Model refusal"):
             self.assertIn(expected, page)
         self.assertNotIn("Experiments not run yet", page)
         self.assertNotIn("<script", page)

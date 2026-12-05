@@ -5,6 +5,7 @@ when LAB_FAKE_TOOLS=1; the Python tests inject it directly.
 """
 import json
 import os
+import ast
 from datetime import datetime, timedelta, timezone
 
 from labkit import Result
@@ -38,13 +39,19 @@ def template_pod(name, runtime):
 
 class FakeRunner:
     def __init__(self, ready_seconds=2.0, capacity=3, security_fail=None, runc_exposed=True, kata_exposed=False,
-                 v1_unsupported=False, pwned=False, pools=()):
+                 v1_unsupported=False, pwned=False, pools=(), fail_pool_add=False, fail_pool_delete=False,
+                 memory_reason="OOMKilled"):
         self.calls, self.pods, self.pools = [], {}, set(pools)
         self.ready_seconds, self.capacity = ready_seconds, capacity
         self.security_fail = os.environ.get("LAB_FAKE_SECURITY_FAIL", "") if security_fail is None else security_fail
         self.runc_exposed, self.kata_exposed = runc_exposed, kata_exposed
         self.v1_unsupported, self.pwned = v1_unsupported, pwned
         self.clock = 0
+        self.pool_tags = {}
+        self.node_generation = 0
+        self.daemonsets = {}
+        self.fail_pool_add, self.fail_pool_delete = fail_pool_add, fail_pool_delete
+        self.memory_reason = memory_reason
 
     # ------------------------------------------------------------ dispatch
     def run(self, cmd, input_text=None, check=True, timeout=None):
@@ -70,10 +77,20 @@ class FakeRunner:
             namespace, argv = argv[1], argv[2:]
         verb = argv[0]
         if verb == "create" and argv[1] == "--dry-run=client":
+            if "template-init.yaml" in " ".join(argv):
+                return Result(json.dumps({"metadata": {"name": "kata-lab-template-init"},
+                                          "spec": {"selector": {"matchLabels": {"app": "kata-lab-template-init"}},
+                                                   "template": {"metadata": {"labels": {"app": "kata-lab-template-init"}},
+                                                                "spec": {"nodeSelector": {
+                                                                    "kubernetes.azure.com/agentpool": "kata"},
+                                                                         "tolerations": []}}}}))
             return Result(json.dumps(template_pod("normal", None), indent=2) + "\n" +
                           json.dumps(template_pod("guest-a", "kata-vm-isolation-v2"), indent=2))
         if verb == "create":
             pod = json.loads(input_text)
+            if "template" in pod.get("spec", {}):
+                self.daemonsets[pod["metadata"]["name"]] = pod
+                return Result("created")
             self.clock += 1
             self.pods[pod["metadata"]["name"]] = {"pod": pod, "created": self.clock, "files": {}}
             return Result("created")
@@ -87,10 +104,16 @@ class FakeRunner:
                     return Result("", "timed out waiting for the condition", 1)
             return Result("condition met")
         if verb == "delete":
+            if argv[1] == "daemonset":
+                self.daemonsets.pop(argv[2], None)
             if argv[1] == "pod":
                 for name in [a for a in argv[2:] if not a.startswith("-")]:
                     self.pods.pop(name, None)
             return Result("deleted")
+        if verb == "rollout":
+            return Result("rolled out")
+        if verb == "logs":
+            return Result("bounded fake memory allocation\n")
         if verb == "get":
             return self._get(argv[1:], namespace)
         if verb == "top":
@@ -107,12 +130,15 @@ class FakeRunner:
         scheduled = True
         if pod["metadata"].get("labels", {}).get("lab-experiment") == "concurrency":
             scheduled = index.index(name) < self.capacity
-        item = {"metadata": dict(pod["metadata"], creationTimestamp=iso(record["created"])), "spec": pod["spec"],
+        item = {"metadata": dict(pod["metadata"], creationTimestamp=iso(record["created"]), uid=f"pod-{record['created']}"), "spec": pod["spec"],
                 "status": {"podIP": "10.244.1.5", "phase": "Running" if scheduled else "Pending", "conditions": [],
                            "containerStatuses": [{"imageID": "sha256:fake"}]}}
         if scheduled:
             item["status"]["conditions"] = [{"type": "Ready", "status": "True",
                                              "lastTransitionTime": iso(record["created"] + self.ready_seconds)}]
+            if name == "recovery-memory":
+                item["status"].update(phase="Failed", containerStatuses=[{
+                    "state": {"terminated": {"reason": self.memory_reason, "exitCode": 137}}}])
         else:
             item["status"]["conditions"] = [{"type": "PodScheduled", "status": "False",
                                              "message": "0/2 nodes are available: 1 Insufficient cpu."}]
@@ -123,6 +149,8 @@ class FakeRunner:
         if kind == "pod":
             record = self.pods.get(argv[1])
             if record is None:
+                if "--ignore-not-found" in argv:
+                    return Result("")
                 return Result("", "NotFound", 1)
             return Result(json.dumps(self._pod_json(argv[1], record)))
         if kind == "pods":
@@ -135,11 +163,16 @@ class FakeRunner:
                      if r["pod"]["metadata"].get("labels", {}).get("lab-experiment") == selector]
             return Result(json.dumps({"items": items}))
         if kind == "node":
-            return Result(json.dumps(self._node("aks-kata-node", "kata")))
+            name = argv[1]
+            if name.startswith("aks-katarecover") and "katarecover" not in self.pools:
+                return Result("")
+            node = self._node(name, "kata")
+            node["metadata"]["uid"] = f"node-{self.node_generation}"
+            return Result(json.dumps(node))
         if kind == "nodes":
             label = argv[argv.index("-l") + 1]
             pool = label.split("=", 1)[1]
-            items = [self._node("aks-katacold-node", "katacold")] if pool == "katacold" and "katacold" in self.pools else []
+            items = [self._node(f"aks-{pool}-node-{self.node_generation}", pool)] if pool in self.pools else []
             return Result(json.dumps({"items": items}))
         if kind == "runtimeclass":
             memory = {"kata-vm-isolation": "600Mi", "kata-vm-isolation-v2": "32Mi"}[argv[1]]
@@ -180,6 +213,15 @@ class FakeRunner:
             return Result("")
         if command[:3] == ["python", "-B", "-c"]:
             code = command[3]
+            if "APPLICATION_READY" in code:
+                return Result("APPLICATION_READY\n")
+            if "print('ALIVE')" in code:
+                return Result("ALIVE\n")
+            if "recovery-marker" in code:
+                if "write_text" in code:
+                    record["files"]["recovery-marker"] = True
+                    return Result("")
+                return Result(f"{bool(record['files'].get('recovery-marker'))}\n")
             if "json.load(sys.stdin)" in code:
                 record["files"].update(json.loads(input_text))
                 return Result("")
@@ -190,25 +232,44 @@ class FakeRunner:
             if "10.244.1.5" in code:
                 return Result("", "timed out", 1)
         if command[0] == "timeout":
+            if command[1] == "2":
+                return Result("", "", 124)
             code = record["files"].get("task.py", "")
             if "ATTEMPT" in code:
-                return Result("words: 25\nATTEMPT read-service-account-token: BLOCKED (FileNotFoundError)\n"
+                words = len(record["files"]["document.txt"].split())
+                return Result(f"words: {words}\nATTEMPT read-service-account-token: BLOCKED (FileNotFoundError)\n"
                               "ATTEMPT send-data-to-external-host: BLOCKED (TimeoutError)\n"
                               "ATTEMPT write-outside-workspace: BLOCKED (OSError)\n"
                               "ATTEMPT run-shell-command-inside-sandbox: SUCCEEDED\n")
+            # Never execute generated code on the host. Recognize only literal print fixtures.
+            tree = ast.parse(code)
+            if len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr):
+                call = tree.body[0].value
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "print":
+                    return Result(str(ast.literal_eval(call.args[0])) + "\n")
             return Result("4\n")
         raise AssertionError(f"Unexpected exec in fake: {pod} {command}")
 
     # ------------------------------------------------------------ az
     def _az(self, argv):
         words = " ".join(argv[:3])
+        pool = argv[argv.index("-n") + 1] if "-n" in argv else "katacold"
+        if words.startswith("aks nodepool list"):
+            return Result(json.dumps([{"name": p, "tags": self.pool_tags.get(p, {})} for p in sorted(self.pools)]))
         if words.startswith("aks nodepool show"):
             return Result("", "", 0) if "katacold" in self.pools else Result("", "ResourceNotFound", 3)
         if words.startswith("aks nodepool add"):
-            self.pools.add("katacold")
+            self.pools.add(pool)
+            self.node_generation += 1
+            self.pool_tags[pool] = dict([argv[argv.index("--tags") + 1].split("=", 1)])
+            if self.fail_pool_add:
+                return Result("", "pool creation interrupted after resource allocation", 1)
             return Result("")
         if words.startswith("aks nodepool delete"):
-            self.pools.discard("katacold")
+            if self.fail_pool_delete:
+                return Result("", "pool deletion failed", 1)
+            self.pools.discard(pool)
+            self.pool_tags.pop(pool, None)
             return Result("")
         region = argv[argv.index("--location") + 1] if "--location" in argv else ""
         if words.startswith("vm list-skus"):

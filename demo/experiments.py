@@ -4,15 +4,17 @@ Usage: experiments.py EXPERIMENT [common options] [experiment options]
 Experiments: security, blast-radius, concurrency, memory, cold-repeat, capacity, agent-loop
 """
 import argparse
+from contextlib import contextmanager
 import csv
 import json
 import os
 import sys
 import time
+import uuid
 import urllib.parse
 import urllib.request
 
-from labkit import (DEMO_DIR, Lab, LabError, SANDBOX_LABEL, add_common_arguments, cpu_millis, memory_mib, stats,
+from labkit import (DEMO_DIR, Lab, LabError, SANDBOX_LABEL, add_common_arguments, cpu_millis, memory_mib, paired_interval, stats,
                     timestamp, write_result)
 
 
@@ -254,6 +256,33 @@ COLD_TOLERATION = {"key": "kata-cold", "operator": "Equal", "value": "true", "ef
 CSV_HEADER = ["Mode", "Iteration", "Node", "CreatedUtc", "ReadyUtc", "Seconds", "ClientSeconds", "NodeImage", "ImageID", "Harness"]
 
 
+def pool_records(lab, args):
+    return json.loads(lab.az("aks", "nodepool", "list", "-g", args.resource_group,
+                             "--cluster-name", args.cluster, "-o", "json").stdout)
+
+
+@contextmanager
+def temporary_pool(lab, args, pool):
+    if any(item["name"] == pool for item in pool_records(lab, args)):
+        raise LabError(f"A node pool named {pool} already exists; inspect it before running this experiment.")
+    owner = uuid.uuid4().hex
+    try:
+        lab.az("aks", "nodepool", "add", "-g", args.resource_group, "--cluster-name", args.cluster, "-n", pool,
+               "--node-count", "1", "--node-vm-size", args.vm_size, "--os-sku", "AzureLinux",
+               "--workload-runtime", "KataVmIsolation", "--node-taints", "kata-cold=true:NoSchedule",
+               "--tags", f"kataExperimentOwner={owner}", "--mode", "User", "-o", "none", timeout=3600)
+        yield wait_for_node(lab, pool)
+    finally:
+        records = [item for item in pool_records(lab, args) if item["name"] == pool]
+        if records:
+            if len(records) != 1 or (records[0].get("tags") or {}).get("kataExperimentOwner") != owner:
+                raise LabError(f"Temporary pool {pool} ownership cannot be verified; deletion refused. Inspect Azure.")
+            lab.az("aks", "nodepool", "delete", "-g", args.resource_group, "--cluster-name", args.cluster,
+                   "-n", pool, timeout=3600)
+            if any(item["name"] == pool for item in pool_records(lab, args)):
+                raise LabError(f"Temporary pool {pool} still exists and bills. Inspect Azure and retain recovery evidence.")
+
+
 def wait_for_node(lab, pool, timeout=900):
     deadline = lab.now() + timeout
     while lab.now() < deadline:
@@ -269,63 +298,145 @@ def wait_for_node(lab, pool, timeout=900):
 
 def cold_samples(lab, args, node, image, repeat):
     rows = []
+    path = args.results / f"cold-{timestamp()}-{repeat:02d}.csv"
+    args.results.mkdir(parents=True, exist_ok=True)
     for iteration in range(args.iterations + 1):
         name = f"cold-{repeat}-{iteration}"
         pod = lab.build_pod(name, node=node, tolerations=[COLD_TOLERATION])
         started = lab.now()
-        lab.create(pod)
-        lab.wait_ready([name])
-        client = lab.now() - started
-        seconds, info = lab.start_seconds(name)
-        if iteration > 0:
-            ready = next(c["lastTransitionTime"] for c in info["status"]["conditions"] if c["type"] == "Ready")
-            rows.append(["cold", iteration, node, info["metadata"]["creationTimestamp"], ready, seconds,
-                         round(client, 3), image, info["status"]["containerStatuses"][0]["imageID"], "python-cold-repeat"])
-        lab.delete([name])
+        try:
+            lab.create(pod)
+            lab.wait_ready([name])
+            client = lab.now() - started
+            seconds, info = lab.start_seconds(name)
+            if iteration > 0:
+                ready = next(c["lastTransitionTime"] for c in info["status"]["conditions"] if c["type"] == "Ready")
+                rows.append(["cold", iteration, node, info["metadata"]["creationTimestamp"], ready, seconds,
+                             round(client, 3), image, info["status"]["containerStatuses"][0]["imageID"], "python-cold-repeat"])
+                with path.open("w", newline="", encoding="utf-8") as stream:
+                    writer = csv.writer(stream, quoting=csv.QUOTE_ALL)
+                    writer.writerow(CSV_HEADER)
+                    writer.writerows(rows)
+        finally:
+            lab.delete([name])
     return rows
 
 
 def run_cold_repeat(lab, args):
-    pool = "katacold"
-    show = lab.az("aks", "nodepool", "show", "-g", args.resource_group, "--cluster-name", args.cluster, "-n", pool,
-                  "-o", "none", check=False)
-    if show.returncode == 0:
-        raise LabError(f"A node pool named {pool} already exists; inspect and delete it before running this experiment.")
-    summaries = []
-    for repeat in range(args.repeats):
-        added = lab.now()
-        try:
-            lab.az("aks", "nodepool", "add", "-g", args.resource_group, "--cluster-name", args.cluster, "-n", pool,
-                   "--node-count", "1", "--node-vm-size", args.vm_size, "--os-sku", "AzureLinux",
-                   "--workload-runtime", "KataVmIsolation", "--node-taints", "kata-cold=true:NoSchedule",
-                   "--mode", "User", "-o", "none", timeout=3600)
-            node, image = wait_for_node(lab, pool)
-            provision = round(lab.now() - added)
-            rows = cold_samples(lab, args, node, image, repeat)
-            path = args.results / f"cold-{timestamp()}-{repeat:02d}.csv"
-            args.results.mkdir(parents=True, exist_ok=True)
-            with path.open("w", newline="", encoding="utf-8") as stream:
-                writer = csv.writer(stream, quoting=csv.QUOTE_ALL)
-                writer.writerow(CSV_HEADER)
-                writer.writerows(rows)
-            summary = {"repeat": repeat + 1, "node_image": image, "pool_ready_seconds": provision,
-                       "stats": stats([r[5] for r in rows]), "client": stats([r[6] for r in rows]), "csv": path.name}
-            summaries.append(summary)
-            print(f"Fresh pool {repeat + 1}/{args.repeats} (node image {image}): median {summary['stats']['median']} s, "
-                  f"p95 {summary['stats']['p95']} s, max {summary['stats']['max']} s over {summary['stats']['n']} samples")
-        finally:
-            lab.az("aks", "nodepool", "delete", "-g", args.resource_group, "--cluster-name", args.cluster, "-n", pool,
-                   check=False, timeout=3600)
-            leftover = lab.az("aks", "nodepool", "show", "-g", args.resource_group, "--cluster-name", args.cluster,
-                              "-n", pool, "-o", "none", check=False)
-            if leftover.returncode == 0:
-                raise LabError(f"Temporary pool {pool} still exists and bills. Delete it: az aks nodepool delete -g "
-                               f"{args.resource_group} --cluster-name {args.cluster} -n {pool}")
+    summaries, complete = [], False
+    try:
+        for repeat in range(args.repeats):
+            added = lab.now()
+            with temporary_pool(lab, args, "katacold") as (node, image):
+                provision = round(lab.now() - added)
+                rows = cold_samples(lab, args, node, image, repeat)
+                summary = {"repeat": repeat + 1, "node_image": image, "pool_ready_seconds": provision,
+                           "stats": stats([r[5] for r in rows]), "client": stats([r[6] for r in rows])}
+                summaries.append(summary)
+                print(f"Fresh pool {repeat + 1}/{args.repeats}: median {summary['stats']['median']} s, "
+                      f"p95 {summary['stats']['p95']} s over {summary['stats']['n']} samples")
+        complete = True
+    finally:
+        write_result(args.results, "cold-repeat", {"experiment": "cold-repeat", "repeats": summaries,
+                                                  "complete": complete})
     medians = [s["stats"]["median"] for s in summaries]
     if medians:
         print(f"Median of medians {sorted(medians)[len(medians) // 2]} s; range {min(medians)} to {max(medians)} s "
               f"across {len(medians)} fresh pool(s). Temporary pool deleted.")
-    write_result(args.results, "cold-repeat", {"experiment": "cold-repeat", "repeats": summaries})
+    return 0
+
+
+HEALTH_CODE = ("import urllib.request; "
+               "r=urllib.request.urlopen('http://127.0.0.1:8080/', timeout=2); "
+               "assert r.status == 200; print('APPLICATION_READY')")
+
+
+def initialize_pool_template(lab, args, pool):
+    manifest = json.loads(lab.kubectl("create", "--dry-run=client", "--validate=false",
+                                      "-f", str(args.manifests / "template-init.yaml"), "-o", "json", ns=None).stdout)
+    manifest["metadata"]["name"] = f"kata-lab-template-{pool}"
+    manifest["spec"]["selector"]["matchLabels"] = {"app": manifest["metadata"]["name"]}
+    manifest["spec"]["template"]["metadata"]["labels"]["app"] = manifest["metadata"]["name"]
+    spec = manifest["spec"]["template"]["spec"]
+    spec["nodeSelector"]["kubernetes.azure.com/agentpool"] = pool
+    spec["tolerations"].append(COLD_TOLERATION)
+    try:
+        lab.kubectl("create", "-f", "-", ns=None, input_text=json.dumps(manifest))
+        lab.kubectl("rollout", "status", f"daemonset/{manifest['metadata']['name']}", "--timeout=600s",
+                    ns="kube-system", timeout=660)
+    finally:
+        lab.kubectl("delete", "daemonset", manifest["metadata"]["name"], "--ignore-not-found", "--wait=true",
+                    ns="kube-system")
+
+
+def paired_samples(lab, args, node, image, repeat, mode):
+    path = args.results / f"{mode}-{timestamp()}-pair-{repeat:02d}.csv"
+    args.results.mkdir(parents=True, exist_ok=True)
+    rows = []
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=CSV_HEADER + ["ApplicationClientSeconds", "Readiness"])
+        writer.writeheader()
+        for iteration in range(args.iterations + 1):
+            name = f"pair-{mode}-{repeat}-{iteration}"
+            pod = lab.build_pod(name, node=node, tolerations=[COLD_TOLERATION],
+                                command=["python", "-u", "-m", "http.server", "8080", "--bind", "127.0.0.1",
+                                         "--directory", "/workspace"])
+            pod["spec"]["containers"][0]["readinessProbe"] = {
+                "exec": {"command": ["python", "-B", "-c", HEALTH_CODE]},
+                "periodSeconds": 1, "timeoutSeconds": 3, "failureThreshold": 300}
+            started = lab.now()
+            try:
+                lab.create(pod)
+                lab.wait_ready([name])
+                client = lab.now() - started
+                probe = lab.exec(name, "python", "-B", "-c", HEALTH_CODE)
+                application = lab.now() - started
+                if probe.stdout.strip() != "APPLICATION_READY":
+                    raise LabError("Application readiness was not confirmed; partial CSV retained.")
+                seconds, info = lab.start_seconds(name)
+                if iteration:
+                    ready = next(c["lastTransitionTime"] for c in info["status"]["conditions"]
+                                 if c["type"] == "Ready" and c["status"] == "True")
+                    row = dict(zip(CSV_HEADER, [mode, iteration, node, info["metadata"]["creationTimestamp"], ready,
+                                                seconds, round(client, 6), image,
+                                                info["status"]["containerStatuses"][0]["imageID"], "python-paired-v1"]))
+                    row.update(ApplicationClientSeconds=round(application, 6), Readiness="python-http-v1")
+                    writer.writerow(row)
+                    stream.flush()
+                    rows.append(row)
+            finally:
+                lab.delete([name])
+    return {"csv": path.name, "api": stats([r["Seconds"] for r in rows]),
+            "client": stats([r["ClientSeconds"] for r in rows]),
+            "application": stats([r["ApplicationClientSeconds"] for r in rows]),
+            "image_ids": sorted({r["ImageID"] for r in rows})}
+
+
+def run_paired_benchmark(lab, args):
+    pairs, complete = [], False
+    try:
+        for repeat in range(args.repeats):
+            with temporary_pool(lab, args, "katapair") as (node, image):
+                cold = paired_samples(lab, args, node, image, repeat, "cold")
+                initialize_pool_template(lab, args, "katapair")
+                template = paired_samples(lab, args, node, image, repeat, "template")
+                if cold["image_ids"] != template["image_ids"]:
+                    raise LabError("Image IDs changed between paired modes; comparison refused.")
+                pairs.append({"repeat": repeat + 1, "node_image": image, "cold": cold, "template": template,
+                              "application_median_delta": round(
+                                  template["application"]["median"] - cold["application"]["median"], 6)})
+        complete = True
+    finally:
+        deltas = [pair["application_median_delta"] for pair in pairs]
+        interval = paired_interval(deltas)
+        if len({pair["node_image"] for pair in pairs}) > 1:
+            interval = {"low": None, "high": None, "reason": "Node images differ across pool pairs; pooled interval refused."}
+        write_result(args.results, "paired-benchmark", {
+            "experiment": "paired-benchmark", "complete": complete, "pairs": pairs,
+            "pool_median_deltas": stats(deltas), "confidence_interval_seconds": interval,
+            "limitations": "Cold precedes template on each node; order effects remain. Small pool count; "
+                           "bootstrap interval is indicative, not proof. Client time includes kubectl/probe overhead."})
+    print(f"Completed {len(pairs)} same-node cold/template pairs; 95% paired interval (seconds): {interval}")
     return 0
 
 
@@ -418,7 +529,11 @@ def build_parser():
     add("concurrency", parallel={"type": int, "default": 6}, timeout={"type": int, "default": 150})
     add("memory", parallel={"type": int, "default": 2}, settle={"type": int, "default": 45},
         sample_interval={"type": int, "default": 15})
-    add("cold-repeat", repeats={"type": int, "default": 1}, iterations={"type": int, "default": 30})
+    repeat_options = {"repeats": {"type": int, "choices": range(1, 6), "default": 1},
+                      "iterations": {"type": int, "choices": range(3, 101), "default": 30}}
+    add("cold-repeat", **repeat_options)
+    add("paired-benchmark", **repeat_options)
+    add("failure-recovery", recovery={"default": "safe", "choices": ["safe", "node"]})
     add("capacity", regions={"default": DEFAULT_REGIONS}, nodes={"type": int, "default": 2})
     add("agent-loop", provider={"default": "stub", "choices": ["stub", "openai"]})
     return parser
@@ -431,8 +546,12 @@ def main(argv=None, runner=None):
         if args.experiment == "agent-loop":
             from agent_loop import run_agent_loop
             return run_agent_loop(lab, args)
+        if args.experiment == "failure-recovery":
+            from recovery import run_recovery
+            return run_recovery(lab, args)
         handlers = {"security": run_security, "blast-radius": run_blast_radius, "concurrency": run_concurrency,
-                    "memory": run_memory, "cold-repeat": run_cold_repeat, "capacity": run_capacity}
+                    "memory": run_memory, "cold-repeat": run_cold_repeat, "paired-benchmark": run_paired_benchmark,
+                    "capacity": run_capacity}
         return handlers[args.experiment](lab, args)
     except LabError as error:
         print(f"ERROR: {error}", file=sys.stderr)

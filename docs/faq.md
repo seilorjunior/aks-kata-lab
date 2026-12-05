@@ -34,6 +34,11 @@ No. The five workloads (invoice reconciliation, incident triage, sales analysis,
 
 There is an optional `AgentLoop` action (`-Action AgentLoop` / `agent-loop`) that runs a program inside a fresh Kata v2 pod, including a task with an injected instruction. By default it uses a **scripted stub that deliberately obeys the injection**; it is not an LLM and says nothing about any model. You can instead point it at your own OpenAI-compatible endpoint with the environment variables `LAB_LLM_ENDPOINT` and `LAB_LLM_API_KEY` (optionally `LAB_LLM_AUTH` and `LAB_LLM_MODEL`); that path was tested only against a local fake server, not a real model. Prompt-injection resistance of any model is **not evaluated** here. See [experiments.md](experiments.md#agent-in-the-loop).
 
+New reports separate exact task correctness, explicit provider refusal and containment evidence. Ignoring an
+injection is not inferred to be a refusal; generated stdout cannot prove real-model containment. Wrong numeric
+answers, nonzero exit codes and refusals do not become successful task results. No real-model credentials were
+configured during validation of these additions.
+
 ## Why 2 GiB per pod?
 
 A templated guest is fixed at 2 GiB of memory and 2 vCPUs regardless of pod limits. The lab pods therefore request 1 CPU and 2 GiB (limit 2 CPU, 2 GiB) so the scheduler does not under-account the guest, and cold and template runs use the same sizing. As a result only about three Kata pods fit on the single 4-vCPU Kata node.

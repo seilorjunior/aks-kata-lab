@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('Preflight', 'Deploy', 'PrepareProvision', 'Configure', 'Verify', 'RunDemo', 'RunScenarios',
         'Benchmark', 'Compare', 'Status', 'Subscriptions', 'Smoke', 'Dashboard', 'Security', 'BlastRadius', 'Concurrency',
-        'Memory', 'ColdRepeat', 'Capacity', 'AgentLoop', 'Stop', 'Start', 'InitializeTemplate', 'Cleanup', 'GuardDown',
+        'Memory', 'ColdRepeat', 'PairedBenchmark', 'FailureRecovery', 'Capacity', 'AgentLoop', 'Stop', 'Start', 'InitializeTemplate', 'Cleanup', 'GuardDown',
         'FinalizeCleanup')]
     [string] $Action,
     [ValidateSet('auto', 'cold', 'template')]
@@ -24,7 +24,9 @@ param(
     [ValidateRange(1, 5)]
     [int] $Repeats = 1,
     [ValidateSet('stub', 'openai')]
-    [string] $Provider = 'stub'
+    [string] $Provider = 'stub',
+    [ValidateSet('safe', 'node')]
+    [string] $Recovery = 'safe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +36,13 @@ Set-StrictMode -Version Latest
 if ($Yes -or $env:LAB_ASSUME_YES -eq '1') { $ConfirmPreference = 'None' }
 $projectRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $config = Get-Content -LiteralPath (Join-Path $projectRoot 'lab.config.json') -Raw | ConvertFrom-Json -AsHashtable
+foreach ($entry in @{ KATA_RESOURCE_GROUP = 'ResourceGroup'; KATA_CLUSTER_NAME = 'ClusterName' }.GetEnumerator()) {
+    $value = [Environment]::GetEnvironmentVariable($entry.Key)
+    if ($value) {
+        if ($value -notmatch '^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$') { throw "Invalid resource name in $($entry.Key)." }
+        $config[$entry.Value] = $value
+    }
+}
 $stateDirectory = Join-Path $projectRoot '.lab'
 $stateFile = Join-Path $stateDirectory 'state.json'
 $kubeconfig = Join-Path $stateDirectory 'kubeconfig'
@@ -764,6 +773,24 @@ switch ($Action) {
         Remove-Sessions
         Invoke-Experiment 'cold-repeat' @('--repeats', "$Repeats", '--iterations', "$Iterations") $node
     }
+    'PairedBenchmark' {
+        $node = Assert-Runtime
+        Assert-Ownership
+        if (-not $PSCmdlet.ShouldProcess($config.ClusterName,
+            "Create $Repeats fresh billable pools, initialize a privileged template on each, measure both modes and delete each pool")) { break }
+        Remove-Sessions
+        Invoke-Experiment 'paired-benchmark' @('--repeats', "$Repeats", '--iterations', "$Iterations") $node
+    }
+    'FailureRecovery' {
+        $node = Assert-Runtime
+        Assert-Ownership
+        $description = if ($Recovery -eq 'node') { 'Create a billable temporary pool and replace its node by reimaging it' } else {
+            'Run bounded timeout, memory-exhaustion and disposable-pod replacement checks'
+        }
+        if (-not $PSCmdlet.ShouldProcess($config.ClusterName, $description)) { break }
+        Remove-Sessions
+        Invoke-Experiment 'failure-recovery' @('--recovery', $Recovery) $node
+    }
     'Stop' {
         Assert-Ownership
         if ($PSCmdlet.ShouldProcess($config.ClusterName, 'Stop the AKS cluster (compute billing stops; storage and the control plane tier keep their cost)')) {
@@ -904,7 +931,7 @@ switch ($Action) {
     'FinalizeCleanup' {
         Assert-AzdContext
         $exists = Invoke-Az @('group', 'exists', '-n', $config.ResourceGroup, '-o', 'tsv')
-        if ("$exists".Trim() -eq 'true') { throw 'The resource group still exists. Keeping local state for recovery.' }
+        if ("$exists".Trim() -ne 'false') { throw 'Resource group absence was not confirmed. Keeping local state for recovery.' }
         foreach ($file in @($kubeconfig, $stateFile)) {
             if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
         }

@@ -1,8 +1,9 @@
 # Live end-to-end workflow (manual, costs money)
 
 [.github/workflows/live-e2e.yml](../.github/workflows/live-e2e.yml) runs the **real** lab on Azure with the Bash scripts:
-`azd provision`, `smoke`, the dashboard, then `azd down` plus a safety net that deletes the resource group only if it still
-carries this run's `azd-env-name` tag. It starts only when you click **Run workflow** and the `live-azure` environment approves.
+`azd provision`, `smoke`, the dashboard, then `azd down` plus a safety net that deletes the resource group only when
+the recorded subscription, environment, resource name, ownership token and both ownership tags match.
+It starts only when you click **Run workflow** and the `live-azure` environment approves.
 
 > **Status: written, not yet run on GitHub.** The Bash smoke test itself *was* run end to end against a real cluster
 > from Git Bash on Windows (see the README status table). This workflow, its OIDC sign-in, and azd in CI have not been
@@ -25,10 +26,22 @@ carries this run's `azd-env-name` tag. It starts only when you click **Run workf
 
 ## What a run does
 
-- Creates the azd environment `kata-ci-<run id>` and provisions it. The azd hooks approve through `LAB_ASSUME_YES=1`.
+- Creates the azd environment `kata-ci-<run id>-<attempt>` and provisions unique resource names
+  `rg-kata-ci-<run id>-<attempt>` and `aks-kata-ci-<run id>-<attempt>`. The azd hooks approve through `LAB_ASSUME_YES=1`.
 - Runs `bash scripts/bash/lab.sh smoke` (optionally `--include-template`) and builds the dashboard.
 - Uploads `results/` as an artifact. It does **not** upload `.lab/` (kubeconfig, ownership token) or `.azure/`.
-- Always tears down with `azd down --force --purge`, then deletes the group if it is still there and tagged for this run.
+- Always attempts teardown with `azd down --force --purge`. The [cleanup helper](../demo/cleanup.py) then confirms
+  the group is absent or deletes only the recorded owned group and polls for absence. Azure API errors are failures,
+  never interpreted as "not found." Missing/mismatched ownership state refuses deletion if resources exist.
+  The helper retains state for manual recovery. Its interrupted-provisioning, ownership rejection, timeout,
+  deletion-failure and idempotency paths are covered offline, not a guarantee of live teardown.
+  Before teardown it snapshots private ownership state and the cluster's managed node resource-group name in
+  `.lab/cleanup-state.json` so postdown cannot erase the verification target. When that managed group was recorded,
+  its absence is checked too; the helper never deletes a managed group directly. Snapshot state is not uploaded.
+
+Standalone runs can set `KATA_RESOURCE_GROUP` and `KATA_CLUSTER_NAME` to explicit unused names before provisioning.
+Keep the same overrides exported through status/cleanup; changing them after provisioning is rejected against
+recorded state. Neither shell overwrites [lab.config.json](../lab.config.json).
 
 ## Known risks
 
@@ -36,3 +49,5 @@ carries this run's `azd-env-name` tag. It starts only when you click **Run workf
 - Quota, region, or Kata image availability can fail provisioning; the teardown still runs.
 - If both `azd down` and the safety net fail, resources keep billing. Set the optional budget alert
   (see [experiments.md](experiments.md#budget-alert-optional)) and check the subscription after a failed run.
+- `always()` cannot guarantee cleanup if GitHub loses a runner or the job times out. Review the unique group name in
+  Azure after any interrupted run. Budget alerts notify only; they are not a spending cap or automatic shutdown.

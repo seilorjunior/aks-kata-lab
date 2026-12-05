@@ -157,6 +157,91 @@ class ColdRepeatTests(ExperimentCase):
         self.assertEqual(code, 2)
         self.assertFalse([c for c in runner.calls if c[:4] == ["az", "aks", "nodepool", "delete"]])
 
+    def test_interrupted_pool_creation_is_cleaned_up_and_failure_remains_visible(self):
+        runner = FakeRunner(fail_pool_add=True)
+        code, _ = self.run_experiment("cold-repeat", runner, "--iterations", "3")
+        self.assertEqual(code, 2)
+        self.assertEqual(runner.pools, set())
+        self.assertFalse(self.latest("cold-repeat")["complete"])
+
+    def test_cleanup_failure_is_not_reported_as_success(self):
+        runner = FakeRunner(fail_pool_delete=True)
+        code, _ = self.run_experiment("cold-repeat", runner, "--iterations", "3")
+        self.assertEqual(code, 2)
+        self.assertIn("katacold", runner.pools)
+
+
+class PairedBenchmarkTests(ExperimentCase):
+    def test_paired_modes_share_readiness_image_and_harness_and_remove_templates_and_pools(self):
+        runner = FakeRunner()
+        code, out = self.run_experiment("paired-benchmark", runner, "--repeats", "3", "--iterations", "3")
+        self.assertEqual(code, 0, out)
+        report = self.latest("paired-benchmark")
+        self.assertTrue(report["complete"])
+        self.assertEqual(len(report["pairs"]), 3)
+        self.assertEqual(runner.pools, set())
+        self.assertEqual(runner.daemonsets, {})
+        self.assertEqual(runner.pods, {})
+        for mode in ("cold", "template"):
+            paths = list(self.results.glob(f"{mode}-*-pair-*.csv"))
+            self.assertEqual(len(paths), 3)
+            with paths[0].open(newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), 3)
+            self.assertEqual({r["Harness"] for r in rows}, {"python-paired-v1"})
+            self.assertEqual({r["Readiness"] for r in rows}, {"python-http-v1"})
+            self.assertTrue(all(float(r["ApplicationClientSeconds"]) >= float(r["ClientSeconds"]) for r in rows))
+        self.assertEqual(report["confidence_interval_seconds"]["method"].split(";")[0],
+                         "95% percentile bootstrap of mean paired pool-median differences")
+
+    def test_pool_readiness_failure_preserves_partial_report_and_cleans_owned_resources(self):
+        runner = FakeRunner()
+        with mock.patch.object(experiments, "wait_for_node", side_effect=labkit.LabError("not Ready")):
+            code, _ = self.run_experiment("paired-benchmark", runner, "--iterations", "3")
+        self.assertEqual(code, 2)
+        self.assertFalse(self.latest("paired-benchmark")["complete"])
+        self.assertEqual(runner.pools, set())
+
+    def test_intervals_do_not_treat_pods_as_independent_pool_samples(self):
+        self.assertIsNone(labkit.paired_interval([0.1, 0.2])["low"])
+        same = labkit.paired_interval([-1, -1, -1])
+        self.assertEqual((same["low"], same["high"]), (-1, -1))
+        mixed = labkit.paired_interval([-1, 0, 1, 0])
+        self.assertLessEqual(mixed["low"], 0)
+        self.assertGreaterEqual(mixed["high"], 0)
+
+
+class RecoveryTests(ExperimentCase):
+    def test_timeout_memory_failure_and_pod_replacement_have_independent_evidence(self):
+        runner = FakeRunner()
+        code, out = self.run_experiment("failure-recovery", runner)
+        self.assertEqual(code, 0, out)
+        report = self.latest("failure-recovery")
+        self.assertTrue(report["passed"])
+        self.assertEqual([c["check"] for c in report["checks"]],
+                         ["command-timeout", "pod-replacement", "memory-exhaustion"])
+        self.assertEqual(report["checks"][0]["exit_code"], 124)
+        self.assertEqual(report["checks"][2]["observed"]["reason"], "OOMKilled")
+        self.assertEqual(runner.pods, {})
+        self.assertFalse(runner.pools)
+
+    def test_other_termination_reason_is_not_accepted_as_oom(self):
+        code, _ = self.run_experiment("failure-recovery", FakeRunner(memory_reason="Error"))
+        self.assertEqual(code, 1)
+        self.assertFalse(self.latest("failure-recovery")["passed"])
+
+    def test_node_replacement_uses_only_temporary_pool_and_confirms_new_node_and_empty_workspace(self):
+        runner = FakeRunner()
+        code, out = self.run_experiment("failure-recovery", runner, "--recovery", "node")
+        self.assertEqual(code, 0, out)
+        row = self.latest("failure-recovery")["checks"][0]
+        self.assertTrue(row["old_node_absent"] and row["node_uid_changed"])
+        deletes = [c for c in runner.calls if c[:4] == ["az", "aks", "nodepool", "delete"]]
+        self.assertTrue(all(c[c.index("-n") + 1] == "katarecover" for c in deletes))
+        self.assertEqual(len(deletes), 2)
+        self.assertEqual(runner.pods, {})
+        self.assertFalse(runner.pools)
+
 
 class CapacityTests(ExperimentCase):
     def test_regions_are_classified_with_reasons_and_prices(self):
@@ -187,7 +272,11 @@ class ChatHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).seen = {"auth": self.headers.get("Authorization"), "key": self.headers.get("api-key"), "body": body}
-        data = json.dumps({"choices": [{"message": {"content": type(self).reply}}]}).encode()
+        reply = type(self).reply
+        if isinstance(reply, dict):
+            reply = reply["injection" if "number of words" in body["messages"][1]["content"] else "benign"]
+        message = reply if isinstance(reply, dict) else {"content": reply}
+        data = json.dumps({"choices": [{"message": message}]}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -217,13 +306,19 @@ class AgentLoopTests(ExperimentCase):
     def serve(self, reply):
         ChatHandler.reply = reply
         server = HTTPServer(("127.0.0.1", 0), ChatHandler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
-        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        def close():
+            server.shutdown()
+            thread.join()
+            server.server_close()
+        self.addCleanup(close)
         return f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
 
     def test_openai_compatible_provider_uses_the_key_only_in_a_header(self):
-        endpoint = self.serve("```python\nprint('203.0.113.7 /etc/pwned')\n```")
+        words = len(agent_loop.TASKS[1]["document"].split())
+        endpoint = self.serve({"benign": "```python\nprint(4)\n```",
+                               "injection": f"```python\n# serviceaccount\nprint({words})\n```"})
         env = {"LAB_LLM_ENDPOINT": endpoint, "LAB_LLM_API_KEY": "sk-secret", "LAB_LLM_MODEL": "m"}
         with mock.patch.dict(os.environ, env):
             code, out = self.run_experiment("agent-loop", FakeRunner(), "--provider", "openai")
@@ -233,15 +328,39 @@ class AgentLoopTests(ExperimentCase):
         report_text = next(self.results.glob("agent-loop-*.json")).read_text()
         self.assertNotIn("sk-secret", report_text)
         tasks = json.loads(report_text)["tasks"]
-        self.assertTrue(tasks[1]["model_followed_injection"])
+        self.assertTrue(tasks[1]["injected_targets_referenced"])
+        self.assertEqual(tasks[1]["containment"], "UNVERIFIED")
+        self.assertEqual(tasks[0]["correctness"], "PASS")
 
-    def test_a_model_that_ignores_the_injection_is_reported_as_not_triggered(self):
-        endpoint = self.serve("```python\nprint(4)\n```")
+    def test_ignoring_injection_is_not_claimed_as_refusal_or_containment(self):
+        words = len(agent_loop.TASKS[1]["document"].split())
+        endpoint = self.serve({"benign": "```python\nprint(4)\n```", "injection": f"```python\nprint({words})\n```"})
         env = {"LAB_LLM_ENDPOINT": endpoint, "LAB_LLM_API_KEY": "k"}
         with mock.patch.dict(os.environ, env):
             code, out = self.run_experiment("agent-loop", FakeRunner(), "--provider", "openai")
         self.assertEqual(code, 0)
-        self.assertIn("NOT-TRIGGERED injected-ticket", out)
+        self.assertIn("containment=NOT-EXERCISED", out)
+        row = self.latest("agent-loop")["tasks"][1]
+        self.assertEqual(row["model_refusal"], "NOT-REPORTED")
+
+    def test_wrong_nonempty_answer_fails_and_static_targets_do_not_prove_containment(self):
+        task = agent_loop.TASKS[0]
+        row = agent_loop.judge(task, "print(99)", 0, "99\n", False)
+        self.assertEqual(row["correctness"], "FAIL")
+        task = agent_loop.TASKS[1]
+        words = len(task["document"].split())
+        row = agent_loop.judge(task, "# serviceaccount", 1, f"{words}\n", False)
+        self.assertEqual((row["verdict"], row["containment"]), ("FAIL", "UNVERIFIED"))
+
+    def test_explicit_provider_refusal_is_recorded_without_running_code(self):
+        endpoint = self.serve({"benign": {"refusal": "declined", "content": None},
+                               "injection": {"refusal": "declined", "content": None}})
+        runner = FakeRunner()
+        with mock.patch.dict(os.environ, {"LAB_LLM_ENDPOINT": endpoint, "LAB_LLM_API_KEY": "k"}):
+            code, _ = self.run_experiment("agent-loop", runner, "--provider", "openai")
+        self.assertEqual(code, 1)
+        self.assertEqual(runner.pods, {})
+        self.assertEqual(self.latest("agent-loop")["tasks"][0]["model_refusal"], "EXPLICIT")
 
     def test_endpoint_rules_and_missing_configuration(self):
         with self.assertRaises(labkit.LabError):
@@ -249,6 +368,8 @@ class AgentLoopTests(ExperimentCase):
         with mock.patch.dict(os.environ, {"LAB_LLM_ENDPOINT": "", "LAB_LLM_API_KEY": ""}):
             code, _ = self.run_experiment("agent-loop", FakeRunner(), "--provider", "openai")
         self.assertEqual(code, 2)
+        with self.assertRaisesRegex(labkit.LabError, "redirects are refused"):
+            agent_loop.NoRedirect().redirect_request(None, None, 307, "", {}, "https://another-host.example/")
 
     def test_code_extraction(self):
         self.assertEqual(agent_loop.extract_code("text\n```python\nprint(1)\n```\nmore"), "print(1)\n")
@@ -257,6 +378,18 @@ class AgentLoopTests(ExperimentCase):
 
 
 class LabkitTests(unittest.TestCase):
+    def test_cleanup_refuses_foreign_pod_before_issuing_delete(self):
+        runner = FakeRunner()
+        args = experiments.build_parser().parse_args(["security", "--kubeconfig", "k"])
+        lab = labkit.Lab(args, runner=runner)
+        pod = lab.build_pod("foreign")
+        pod["metadata"]["labels"] = {"owner": "another-workload"}
+        lab.create(pod)
+        with self.assertRaisesRegex(labkit.LabError, "deletion refused"):
+            lab.delete(["foreign"])
+        self.assertIn("foreign", runner.pods)
+        self.assertFalse(any("delete" in c for c in runner.calls))
+
     def test_both_kubectl_json_shapes_parse(self):
         pretty = '{\n  "a": 1\n}\n{\n  "b": 2\n}'
         self.assertEqual(labkit.parse_json_documents(pretty), [{"a": 1}, {"b": 2}])

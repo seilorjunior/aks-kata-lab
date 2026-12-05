@@ -51,4 +51,9 @@ These are the limits the lab assumes; confirm each on the limitations page befor
 3. If a name or version changed, update every location listed in the table together (both lab scripts, manifests, `infra\aks.bicep`, `lab.config.json`, README, and the offline tests) so PowerShell and Bash stay equivalent, then run the offline suites (`.\scripts\ps1\test-offline.ps1`, `bash scripts/bash/test-offline.sh`, and the Python tests).
 4. Offline suites use mocks. Only a run in Azure verifies regional capacity, preview rollout, admission, and microVM behavior.
 
+Workload and initializer image references now include immutable registry manifest digests. GitHub Actions references
+are pinned to full upstream commit SHAs. Review automated update proposals against this table and rerun the suites;
+pinning does not establish new preview compatibility. The initializer still installs `util-linux` from the Azure Linux
+package repository at runtime, and AKS node-image rollout remains externally managed.
+
 See also [known-issues.md](known-issues.md), [faq.md](faq.md), and the [README](../README.md).

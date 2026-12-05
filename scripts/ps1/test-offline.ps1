@@ -232,7 +232,7 @@ $global:kataOffline.FailCommand = ''
 
 $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) "kata-azd-test-$([guid]::NewGuid())"
 $savedEnvironment = @{}
-foreach ($key in @('AZURE_ENV_NAME', 'AZURE_SUBSCRIPTION_ID', 'AZURE_LOCATION', 'LAB_FAKE_TOOLS', 'LAB_FAKE_PRICES', 'LAB_FAKE_SECURITY_FAIL', 'LAB_ASSUME_YES')) {
+foreach ($key in @('AZURE_ENV_NAME', 'AZURE_SUBSCRIPTION_ID', 'AZURE_LOCATION', 'LAB_FAKE_TOOLS', 'LAB_FAKE_PRICES', 'LAB_FAKE_SECURITY_FAIL', 'LAB_ASSUME_YES', 'KATA_RESOURCE_GROUP', 'KATA_CLUSTER_NAME')) {
     $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
 }
 try {
@@ -463,6 +463,16 @@ try {
     if ($out -notmatch 'Fresh pool 1/1' -or $after -ne $before + 1) { throw "ColdRepeat output: $out" }
     $out = & $lab -Action ColdRepeat -WhatIf 6>&1 | Out-String
     if ($out -match 'Fresh pool') { throw 'ColdRepeat added a pool without approval.' }
+    $out = & $lab -Action PairedBenchmark -Iterations 3 -Repeats 3 -Yes 6>&1 | Out-String
+    if ($out -notmatch 'Completed 3 same-node cold/template pairs') { throw "PairedBenchmark output: $out" }
+    $out = & $lab -Action FailureRecovery -Recovery safe -Yes 6>&1 | Out-String
+    if ($out -notmatch 'PASS memory-exhaustion' -or $out -notmatch 'PASS pod-replacement') { throw "FailureRecovery output: $out" }
+    $out = & $lab -Action FailureRecovery -Recovery node -Yes 6>&1 | Out-String
+    if ($out -notmatch 'PASS node-replacement') { throw "Node recovery output: $out" }
+    foreach ($action in @('PairedBenchmark', 'FailureRecovery')) {
+        $out = & $lab -Action $action -WhatIf 6>&1 | Out-String
+        if ($out -match 'Completed .* pairs|PASS node-replacement|PASS memory-exhaustion') { throw "$action ran without approval." }
+    }
     $out = & $lab -Action Capacity -Regions 'eastus2,nowhere' 6>&1 | Out-String
     if ($out -notmatch 'eastus2\s+yes' -or $out -notmatch 'VM size not offered') { throw "Capacity output: $out" }
     $global:kataOffline.Commands.Clear()
@@ -500,13 +510,24 @@ try {
     Expect-Failure { & $lab -Action GuardDown -Confirm:$false } 'environment does not match'
     $env:AZURE_ENV_NAME = 'offline-env'
     & $lab -Action GuardDown -Confirm:$false
-    Expect-Failure { & $lab -Action FinalizeCleanup } 'resource group still exists'
+    Expect-Failure { & $lab -Action FinalizeCleanup } 'absence was not confirmed'
     if (-not (Test-Path $statePath)) { throw 'Failed deletion lost recovery state.' }
     & $lab -Action Deploy -Confirm:$false
     & $lab -Action Cleanup -Confirm:$false
     $global:kataOffline.GroupExists = $false
     & $lab -Action FinalizeCleanup
     if (Test-Path $statePath) { throw 'Successful cleanup did not remove local state.' }
+    $env:KATA_RESOURCE_GROUP = 'rg-offline-unique-run'
+    $env:KATA_CLUSTER_NAME = 'aks-offline-unique-run'
+    & $lab -Action PrepareProvision -Yes
+    $unique = Get-Content $statePath -Raw | ConvertFrom-Json
+    if ($unique.ResourceGroup -ne $env:KATA_RESOURCE_GROUP -or $unique.ClusterName -ne $env:KATA_CLUSTER_NAME) {
+        throw 'Explicit per-run names did not reach recorded state.'
+    }
+    $env:KATA_RESOURCE_GROUP = 'rg-another-run'
+    Expect-Failure { & $lab -Action GuardDown -Yes } 'differs from the recorded deployment'
+    $env:KATA_RESOURCE_GROUP = 'rg-offline-unique-run'
+    & $lab -Action FinalizeCleanup
 }
 finally {
     foreach ($key in $savedEnvironment.Keys) {

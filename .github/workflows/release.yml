@@ -1,0 +1,61 @@
+name: Offline sample release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sample-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require an existing stable version tag, including manual runs
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "Select an existing vMAJOR.MINOR.PATCH tag, not a branch." >&2
+            exit 1
+          }
+
+  offline:
+    needs: validate-tag
+    uses: ./.github/workflows/offline-tests.yml
+
+  draft-release:
+    needs: [validate-tag, offline]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Build and scan allowlisted synthetic assets only
+        shell: bash
+        run: python -B demo/release_sample.py --output "$RUNNER_TEMP/sample-release"
+      - name: Create draft with explicit asset paths (never archive the workspace)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease --latest=false \
+            --title "Offline synthetic sample $GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/sample-release/verification-matrix.md" \
+            "$RUNNER_TEMP/sample-release/sample-dashboard.zip" \
+            "$RUNNER_TEMP/sample-release/dashboard.html" \
+            "$RUNNER_TEMP/sample-release/verification-matrix.md" \
+            "$RUNNER_TEMP/sample-release/SHA256SUMS"

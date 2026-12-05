@@ -19,6 +19,7 @@ parallel=0
 regions=''
 repeats=1
 provider=stub
+recovery=safe
 # LAB_ASSUME_YES=1 approves every prompt for unattended CI; never set it on a machine you use for anything else.
 [[ "${LAB_ASSUME_YES:-}" != 1 ]] || yes=true
 
@@ -29,13 +30,14 @@ Usage: bash scripts/bash/lab.sh ACTION [OPTIONS]
 Actions: preflight, deploy, configure, verify, run-demo, run-scenarios,
          benchmark, compare, status, subscriptions, smoke, dashboard,
          security, blast-radius, concurrency, memory, cold-repeat, capacity, agent-loop,
-         stop, start, initialize-template, cleanup
+         paired-benchmark, failure-recovery, stop, start, initialize-template, cleanup
 azd hooks: prepare-provision, guard-down, finalize-cleanup
 Options: --scenario all|invoice-reconciliation|incident-triage|sales-analysis|
                     ticket-routing|change-validation
          --mode auto|cold|template  --iterations 3..100 (default 30)
          --parallel N (concurrency, memory) --repeats 1..5 (cold-repeat)
          --regions a,b,c (capacity) --provider stub|openai (agent-loop)
+         --recovery safe|node (failure-recovery; node creates and reimages a temporary pool)
          --check (run-scenarios/run-demo: compare results with demo/expected.json)
          --include-template (smoke: also run the privileged template step)
          --filter TEXT (subscriptions: part of a subscription name)
@@ -45,7 +47,7 @@ HELP
 }
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --mode|--iterations|--scenario|--filter|--parallel|--regions|--repeats|--provider)
+        --mode|--iterations|--scenario|--filter|--parallel|--regions|--repeats|--provider|--recovery)
             [[ $# -ge 2 ]] || die "Missing value for $1"
             case "$1" in
                 --mode) mode="$2" ;;
@@ -56,6 +58,7 @@ while [[ $# -gt 0 ]]; do
                 --regions) regions="$2" ;;
                 --repeats) repeats="$2" ;;
                 --provider) provider="$2" ;;
+                --recovery) recovery="$2" ;;
             esac
             shift 2 ;;
         --yes) yes=true; shift ;;
@@ -67,10 +70,11 @@ while [[ $# -gt 0 ]]; do
 done
 case "$action" in
     help|--help|-h) usage; exit 0 ;;
-    preflight|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|blast-radius|concurrency|memory|cold-repeat|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
+    preflight|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|blast-radius|concurrency|memory|cold-repeat|paired-benchmark|failure-recovery|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
     *) die "Unknown action: $action" ;;
 esac
 [[ "$provider" == stub || "$provider" == openai ]] || die 'Provider must be stub or openai.'
+[[ "$recovery" == safe || "$recovery" == node ]] || die 'Recovery must be safe or node.'
 [[ "$repeats" =~ ^[1-5]$ ]] || die 'Repeats must be 1..5.'
 [[ "$parallel" =~ ^([0-9]|[1-4][0-9]|50)$ ]] || die 'Parallel must be 0..50.'
 [[ "$mode" == auto || "$mode" == cold || "$mode" == template ]] || die 'Mode must be auto, cold, or template.'
@@ -100,6 +104,12 @@ done
 config="$(cat "$root/lab.config.json")"
 resource_group="$(jq -er .ResourceGroup <<< "$config")"
 cluster="$(jq -er .ClusterName <<< "$config")"
+resource_group="${KATA_RESOURCE_GROUP:-$resource_group}"
+cluster="${KATA_CLUSTER_NAME:-$cluster}"
+[[ "$resource_group" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ && "$cluster" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] ||
+    die 'Invalid KATA_RESOURCE_GROUP or KATA_CLUSTER_NAME.'
+config="$(jq --arg group "$resource_group" --arg cluster "$cluster" \
+    '.ResourceGroup=$group | .ClusterName=$cluster' <<< "$config")"
 location="$(jq -er .Location <<< "$config")"
 pool="$(jq -er .KataPool <<< "$config")"
 namespace="$(jq -er .Namespace <<< "$config")"
@@ -580,6 +590,18 @@ print(f"Benchmark result: mode={sys.argv[2]} samples={len(api)} median={statisti
         approve "Add a temporary billable Kata node pool $repeats time(s), measure cold starts on it, and delete it each time?"
         remove_sessions
         run_experiment cold-repeat --repeats "$repeats" --iterations "$iterations" ;;
+    paired-benchmark)
+        assert_runtime
+        assert_ownership
+        approve "Create $repeats fresh billable pools, initialize a privileged template on each, measure both modes and delete each pool?"
+        remove_sessions
+        run_experiment paired-benchmark --repeats "$repeats" --iterations "$iterations" ;;
+    failure-recovery)
+        assert_runtime
+        assert_ownership
+        approve "Run $recovery failure recovery? Node mode creates and reimages a temporary billable pool; safe mode replaces only disposable lab pods."
+        remove_sessions
+        run_experiment failure-recovery --recovery "$recovery" ;;
     capacity)
         [[ ! -f "$state_file" ]] || read_state
         extra=()

@@ -8,6 +8,7 @@ import argparse
 import copy
 import json
 import os
+import random
 import shutil
 import statistics
 import subprocess
@@ -96,7 +97,18 @@ def stats(values):
     ordered = sorted(values)
     p95 = ordered[min(len(ordered) - 1, int(-(-0.95 * len(ordered) // 1)) - 1)]
     return {"n": len(ordered), "mean": round(statistics.mean(ordered), 3), "median": round(statistics.median(ordered), 3),
-            "p95": round(p95, 3), "min": ordered[0], "max": ordered[-1]}
+            "p95": round(p95, 3), "min": ordered[0], "max": ordered[-1],
+            "stdev": round(statistics.stdev(ordered), 3) if len(ordered) > 1 else None}
+
+
+def paired_interval(differences):
+    """Resample independent pool pairs, not correlated pods within a pool."""
+    if len(differences) < 3:
+        return {"low": None, "high": None, "reason": "At least three independent pool pairs are required."}
+    rng = random.Random(0)
+    estimates = sorted(statistics.mean(rng.choices(differences, k=len(differences))) for _ in range(10000))
+    return {"low": round(estimates[249], 3), "high": round(estimates[9749], 3),
+            "method": "95% percentile bootstrap of mean paired pool-median differences; seed=0; resamples=10000"}
 
 
 def timestamp():
@@ -188,8 +200,15 @@ class Lab:
 
     def delete(self, names, namespace=None):
         if names:
+            for name in names:
+                text = self.kubectl("get", "pod", name, "--ignore-not-found", "-o", "json",
+                                    ns=namespace or "").stdout.strip()
+                if text:
+                    labels = json.loads(text)["metadata"].get("labels", {})
+                    if any(labels.get(key) != value for key, value in SANDBOX_LABEL.items()):
+                        raise LabError(f"Pod {name} is not labeled as this lab's disposable workload; deletion refused.")
             self.kubectl("delete", "pod", *names, "--wait=true", "--timeout=180s", "--ignore-not-found",
-                         ns=namespace or "", check=False)
+                         ns=namespace or "")
 
     def get_pod(self, name, namespace=None):
         return json.loads(self.kubectl("get", "pod", name, "-o", "json", ns=namespace or "").stdout)

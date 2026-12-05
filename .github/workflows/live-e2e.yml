@@ -32,19 +32,21 @@ jobs:
     # Protect this environment with required reviewers so a run cannot start without a human approving the cost.
     environment: live-azure
     env:
-      AZURE_ENV_NAME: kata-ci-${{ github.run_id }}
+      AZURE_ENV_NAME: kata-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      KATA_RESOURCE_GROUP: rg-kata-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      KATA_CLUSTER_NAME: aks-kata-ci-${{ github.run_id }}-${{ github.run_attempt }}
       AZURE_LOCATION: ${{ inputs.location }}
       AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       LAB_ASSUME_YES: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: Azure/setup-azd@v2
+      - uses: Azure/setup-azd@e7754ad0a4112ddb61803c7d3d809ab7aa9b95a4 # v2
 
       - name: Sign in to Azure with OIDC (no stored secret)
-        uses: azure/login@v2
+        uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac # v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -83,26 +85,28 @@ jobs:
 
       - name: Upload results (no kubeconfig, no azd environment)
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: live-results-${{ github.run_id }}
           path: results/
           if-no-files-found: ignore
 
+      - name: Record ownership and managed node resource group for teardown verification
+        if: ${{ always() }}
+        run: |
+          python3 -B demo/cleanup.py --state .lab/state.json --snapshot .lab/cleanup-state.json \
+            --subscription "$AZURE_SUBSCRIPTION_ID" --environment "$AZURE_ENV_NAME" \
+            --resource-group "$KATA_RESOURCE_GROUP"
+
       - name: Tear down
         if: ${{ always() }}
         run: azd down --force --purge --no-prompt --environment "$AZURE_ENV_NAME"
 
-      - name: Safety net, delete the resource group if it still exists and is tagged for this run
+      - name: Safety net, verify deletion or delete only this recorded owned lab
         if: ${{ always() }}
         run: |
-          group=rg-kata-v2-lab
-          if [[ "$(az group exists -n "$group")" == "true" ]]; then
-            tag="$(az group show -n "$group" --query 'tags."azd-env-name"' -o tsv)"
-            if [[ "$tag" == "$AZURE_ENV_NAME" ]]; then
-              echo "azd down left $group behind; deleting it (tag matches this run)."
-              az group delete -n "$group" --yes
-            else
-              echo "::warning::$group exists but is not tagged for this run (tag='$tag'); leaving it alone. Check Azure."
-            fi
-          fi
+          state=.lab/cleanup-state.json
+          if [[ ! -f "$state" ]]; then state=.lab/state.json; fi
+          python3 -B demo/cleanup.py --state "$state" \
+            --subscription "$AZURE_SUBSCRIPTION_ID" --environment "$AZURE_ENV_NAME" \
+            --resource-group "$KATA_RESOURCE_GROUP"
