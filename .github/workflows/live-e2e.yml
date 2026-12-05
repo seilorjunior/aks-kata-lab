@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: Azure/setup-azd@e7754ad0a4112ddb61803c7d3d809ab7aa9b95a4 # v2
+      - uses: Azure/setup-azd@413f112a14d9b57e38ed09d704c451124cd4ff08 # v2
 
       - name: Sign in to Azure with OIDC (no stored secret)
         uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac # v2
