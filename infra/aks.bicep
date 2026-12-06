@@ -3,6 +3,7 @@ param location string
 param kubernetesVersion string
 param vmSize string
 param tags object
+param apiServerAuthorizedIpRanges array = []
 @description('Monthly budget in the billing currency; empty or 0 disables the alert.')
 param budgetAmount string = ''
 @description('Email notified at 80% actual and 100% forecast spend; required when a budget is set.')
@@ -59,6 +60,9 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2025-10-01' = {
     dnsPrefix: clusterName
     kubernetesVersion: kubernetesVersion
     enableRBAC: true
+    apiServerAccessProfile: {
+      authorizedIPRanges: apiServerAuthorizedIpRanges
+    }
     oidcIssuerProfile: {
       enabled: true
     }
