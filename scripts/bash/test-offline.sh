@@ -176,18 +176,29 @@ AZURE_SUBSCRIPTION_ID=offline-subscription AZURE_LOCATION=westus3 KATA_TEST_FORB
 if grep -q '^az feature register ' "$KATA_TEST_LOG"; then
     echo 'Inaccessible subscription registered a feature.' >&2; exit 1
 fi
+jq '.ApiServerAuthorizedIpRanges=["0.0.0.0/0"]' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
+mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
+: > "$KATA_TEST_LOG"
+expect_failure 'do not use 0.0.0.0/0' bash "$lab" prepare-provision --yes
+[[ ! -s "$KATA_TEST_LOG" && ! -f "$temporary_root/.lab/state.json" ]]
+jq '.ApiServerAuthorizedIpRanges=[]' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
+mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
 : > "$KATA_TEST_LOG"
 bash "$lab" prepare-provision --yes
 jq -e '.Subscription == "offline-subscription" and .Location == "eastus2"' "$temporary_root/.lab/state.json" >/dev/null
 grep -q ' env set AZURE_SUBSCRIPTION_ID offline-subscription ' "$KATA_TEST_LOG"
 grep -q ' env set AZURE_LOCATION eastus2 ' "$KATA_TEST_LOG"
+grep -Fq 'env set KATA_API_SERVER_AUTHORIZED_IP_RANGES []' "$KATA_TEST_LOG"
 export AZURE_SUBSCRIPTION_ID=offline-subscription
 export AZURE_LOCATION=eastus2
 bash "$lab" finalize-cleanup
+jq '.ApiServerAuthorizedIpRanges=["203.0.113.10/32"]' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
+mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
 unset AZURE_SUBSCRIPTION_ID
 export AZURE_LOCATION=westus3
 : > "$KATA_TEST_LOG"
 bash "$lab" prepare-provision --yes
+grep -Fq 'env set KATA_API_SERVER_AUTHORIZED_IP_RANGES ["203.0.113.10/32"]' "$KATA_TEST_LOG"
 if grep -q ' env set AZURE_LOCATION ' "$KATA_TEST_LOG"; then
     echo 'Bootstrap overwrote an explicitly configured region.' >&2; exit 1
 fi
@@ -196,7 +207,7 @@ bash "$lab" finalize-cleanup
 : > "$KATA_TEST_LOG"
 bash "$lab" prepare-provision --yes
 jq -e '.Location == "westus3" and .AzdEnvironment == "offline-env"' "$temporary_root/.lab/state.json" >/dev/null
-[[ "$(grep -c ' env set KATA_' "$KATA_TEST_LOG")" == 5 ]]
+[[ "$(grep -c ' env set KATA_' "$KATA_TEST_LOG")" == 6 ]]
 if grep -Eq '^az (aks create|aks nodepool add|group create)' "$KATA_TEST_LOG"; then
     echo 'Infrastructure was provisioned outside azd.' >&2; exit 1
 fi

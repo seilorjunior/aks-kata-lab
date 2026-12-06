@@ -417,6 +417,33 @@ function Get-PythonPath {
     throw 'Install Python 3 to run this action.'
 }
 
+function Get-ApiServerAuthorizedIpRangesJson {
+    if ($config.ApiServerAuthorizedIpRanges -isnot [array]) {
+        throw 'ApiServerAuthorizedIpRanges must be an array of IPv4 CIDR strings.'
+    }
+    $rangesJson = if ($config.ApiServerAuthorizedIpRanges.Count -eq 0) {
+        '[]'
+    }
+    else {
+        ConvertTo-Json -InputObject $config.ApiServerAuthorizedIpRanges -Compress
+    }
+    $python = Get-PythonPath
+    $validation = @'
+import ipaddress
+import json
+import sys
+for value in json.loads(sys.argv[1]):
+    network = ipaddress.ip_network(value, strict=True)
+    if network.version != 4 or network.prefixlen == 0:
+        raise ValueError(value)
+'@
+    $null = & $python -c $validation $rangesJson 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw 'ApiServerAuthorizedIpRanges must contain IPv4 CIDR network addresses (for example, ["203.0.113.10/32"]); do not use 0.0.0.0/0.'
+    }
+    return $rangesJson
+}
+
 function Invoke-Experiment {
     param([string] $Name, [string[]] $ExtraArguments = @(), [string] $Node = '')
     $python = Get-PythonPath
@@ -511,6 +538,7 @@ switch ($Action) {
         if ($config.KataPool -ne 'kata' -or $namespace -ne 'kata-lab') {
             throw 'Keep KataPool=kata and Namespace=kata-lab unless you also update the manifests.'
         }
+        $authorizedIpRangesJson = Get-ApiServerAuthorizedIpRangesJson
         if (Test-Path -LiteralPath $stateFile) {
             Read-State
         }
@@ -550,6 +578,7 @@ switch ($Action) {
             KATA_CLUSTER_NAME = $config.ClusterName
             KATA_KUBERNETES_VERSION = $preflight.KubernetesVersion
             KATA_VM_SIZE = $config.VmSize
+            KATA_API_SERVER_AUTHORIZED_IP_RANGES = $authorizedIpRangesJson
             KATA_OWNERSHIP_TOKEN = $script:state.OwnershipToken
         }
         foreach ($key in $parameters.Keys) {
