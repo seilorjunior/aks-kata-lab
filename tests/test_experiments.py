@@ -123,6 +123,7 @@ class IsolationBoundaryTests(ExperimentCase):
                 self.assertIn(verdict, [c["verdict"] for c in self.latest("isolation-boundaries")["checks"]])
                 self.assertEqual(runner.pods, {})
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "process probe requires Linux /proc")
     def test_process_probe_finds_a_real_marker_and_excludes_itself(self):
         marker = "kata-test-marker-4c298bd9"
         process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", marker])
