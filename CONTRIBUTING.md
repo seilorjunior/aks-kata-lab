@@ -51,3 +51,7 @@ New experiment outputs must retain failed/partial evidence and distinguish task 
 containment. Do not infer containment from generated stdout, or confidence from correlated pod samples on one node.
 Releases may publish only the bundled synthetic sample dashboard and verification metadata, never a developer's
 live results, kubeconfig, ownership state, Azure environment or model credentials.
+
+To cut a release: rename `## Unreleased` in `CHANGELOG.md` to `## X.Y.Z` (and start a new `## Unreleased`), merge it,
+then push the tag `vX.Y.Z`. The release workflow rejects a tag with no matching changelog section, reruns the offline
+tests and creates a draft prerelease for review.

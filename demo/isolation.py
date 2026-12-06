@@ -29,6 +29,10 @@ except OSError as error:
     result = {'connected': False, 'detail': type(error).__name__}
 print(json.dumps(result))
 """
+KERNEL = """
+import json, os
+print(json.dumps({'release': os.uname().release}))
+"""
 
 
 def probe(lab, pod, code, argument, expected):
@@ -44,6 +48,22 @@ def probe(lab, pod, code, argument, expected):
     if not valid:
         raise LabError(f"Invalid probe result from {pod}.")
     return value
+
+
+def kernel_check(lab, names):
+    releases = []
+    for name in names:
+        output = lab.exec(name, "python", "-B", "-c", KERNEL).stdout
+        try:
+            release = json.loads(output)["release"]
+        except (json.JSONDecodeError, KeyError, TypeError) as failure:
+            raise LabError(f"Invalid kernel probe result from {name}.") from failure
+        if not isinstance(release, str) or not release:
+            raise LabError(f"Invalid kernel probe result from {name}.")
+        releases.append(release)
+    return {"boundary": "kernel", "source": names[0], "observer": names[1],
+            "normal_kernel": releases[0], "kata_kernel": releases[1],
+            "verdict": "PASS" if releases[0] != releases[1] else "FAIL"}
 
 
 def verdict(local, remote):
@@ -86,6 +106,7 @@ def run_isolation_boundaries(lab, args):
                            "local_control": local, "remote": remote,
                            "verdict": verdict(local["connected"], remote["connected"])})
             lab.exec(source, "python", "-B", "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).unlink()", path)
+        checks.append(kernel_check(lab, names))
         complete = True
     except LabError as failure:
         error = str(failure)
@@ -103,5 +124,6 @@ def run_isolation_boundaries(lab, args):
                 "limitations": "Process scans report only observable processes. Network failures do not identify their cause. "
                                "Pod separation is not proof of hypervisor exploit resistance."})
     for check in checks:
-        print(f"{check['verdict']} {check['boundary']}: {check['source']} -> {check['observer']}")
+        detail = (f" ({check['normal_kernel']} vs {check['kata_kernel']})" if check["boundary"] == "kernel" else "")
+        print(f"{check['verdict']} {check['boundary']}: {check['source']} -> {check['observer']}{detail}")
     return 0 if all(check["verdict"] == "PASS" for check in checks) else 1

@@ -86,7 +86,7 @@ Se um comando falhar, pare e investigue antes de continuar. `eastus2` é um pont
 
 O `Smoke` executa isolamento, cinco verificações dos dados de exemplo, correção de código, política do sandbox e benchmark. Termina em `SMOKE PASSED` ou `SMOKE FAILED`; logs em `results/smoke-<timestamp>/`. **Não** inicializa o template sem `-IncludeTemplate` / `--include-template`. Meça o frio primeiro: remover o inicializador não restaura partidas frias.
 
-Para contexto, erros ou retomadas, veja [início rápido PT](docs/walkthrough.pt-BR.md#início-rápido), [implantação/recuperação EN](docs/walkthrough.md#2-deploy-costs-money) e [guia de 10 minutos EN](docs/10-minute-start.md).
+Para contexto, erros ou retomadas, veja [início rápido PT](docs/walkthrough.pt-BR.md#teste-rápido-um-comando), [implantação/recuperação EN](docs/walkthrough.md#2-deploy-costs-money) e [guia de 10 minutos EN](docs/10-minute-start.md).
 
 ## Comandos e evidências
 
@@ -101,7 +101,7 @@ Para contexto, erros ou retomadas, veja [início rápido PT](docs/walkthrough.pt
 | Recuperação de falhas limitadas em pods (opt-in) | `.\scripts\ps1\lab.ps1 -Action FailureRecovery -Recovery safe` | `bash scripts/bash/lab.sh failure-recovery --recovery safe` |
 | Testes offline (sem Azure) | `.\scripts\ps1\test-offline.ps1` | `bash scripts/bash/test-offline.sh` |
 
-[Ações/opções PT](docs/walkthrough.pt-BR.md#principais-ações), [tabela completa EN](docs/walkthrough.md#script-layout-and-bash-equivalents), [inspeção de entradas/relatórios EN](docs/walkthrough.md#inputs-and-evidence) e [escopo da validação offline EN](docs/walkthrough.md#validation-status).
+[Ações/opções PT](docs/walkthrough.pt-BR.md#estrutura-dos-scripts-e-equivalentes-em-bash), [tabela completa EN](docs/walkthrough.md#script-layout-and-bash-equivalents), [inspeção de entradas/relatórios EN](docs/walkthrough.md#inputs-and-evidence) e [escopo da validação offline EN](docs/walkthrough.md#validation-status).
 
 ### Dashboard
 
@@ -111,7 +111,7 @@ O comando do início rápido gera `results/dashboard.html` com os resultados loc
 
 Preço de referência em **2026-12-04**: US$ 0,228 por nó-hora em `eastus2`, cerca de **US$ 0,46/hora pelos dois nós**, só computação. Discos, balanceador, IP público e saída de rede cobram à parte. AKS Free não torna esses recursos gratuitos. Consulte a [calculadora](https://azure.microsoft.com/pricing/calculator/) para preços atuais.
 
-`Stop` pausa a computação; discos/IP continuam cobrando. `azd down` apaga **todo o grupo dedicado**, após verificar propriedade/ambiente e pedir aprovação. Não inclua recursos de terceiros. Se houver interrupção, confira a exclusão e mantenha o estado de recuperação até confirmar. Registro de preview e resultados locais permanecem. [Limpeza PT](docs/walkthrough.pt-BR.md#custo-e-limpeza), [recuperação EN](docs/walkthrough.md#7-clean-up), [stop/start e orçamento EN](docs/experiments.md).
+`Stop` pausa a computação; discos/IP continuam cobrando. `azd down` apaga **todo o grupo dedicado**, após verificar propriedade/ambiente e pedir aprovação. Não inclua recursos de terceiros. Se houver interrupção, confira a exclusão e mantenha o estado de recuperação até confirmar. Registro de preview e resultados locais permanecem. [Limpeza PT](docs/walkthrough.pt-BR.md#7-limpar), [recuperação EN](docs/walkthrough.md#7-clean-up), [stop/start e orçamento EN](docs/experiments.md).
 
 ## Limitações e resultados de referência
 
@@ -125,7 +125,7 @@ Evidências de **um cluster em 2026-12-04**: `eastus2`, Kubernetes 1.37, imagem 
 | Modelos | AgentLoop separa `correctness`, `containment` e `model_refusal`. Ignorar uma injeção é `NOT-EXERCISED`; stdout gerado não prova contenção de um modelo real (`UNVERIFIED`). Nenhum endpoint real está configurado ou modelo real foi validado. |
 | CI real | Workflow manual com aprovação; a documentação anterior registra que foi escrito, mas não executado no GitHub. |
 
-[Resultados detalhados PT](docs/walkthrough.pt-BR.md#experimentos-e-resultados). Consulte [experimentos](docs/experiments.md) para medições pareadas frio/template com prontidão da aplicação, avaliação separada do modelo e recuperação opcional de falhas; [CI real](docs/live-ci.md) para recursos exclusivos por execução e limpeza. Essas adições não ampliam a afirmação histórica de validação real; os comandos finais e suas evidências ficam nesses guias.
+[Resultados detalhados PT](docs/walkthrough.pt-BR.md#experimentos-e-resultados-um-cluster-de-referência). Consulte [experimentos](docs/experiments.md) para medições pareadas frio/template com prontidão da aplicação, avaliação separada do modelo e recuperação opcional de falhas; [CI real](docs/live-ci.md) para recursos exclusivos por execução e limpeza. Essas adições não ampliam a afirmação histórica de validação real; os comandos finais e suas evidências ficam nesses guias.
 
 ## Documentação
 

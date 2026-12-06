@@ -109,13 +109,15 @@ class IsolationBoundaryTests(ExperimentCase):
         self.assertEqual(code, 0, out)
         report = self.latest("isolation-boundaries")
         self.assertTrue(report["complete"])
-        self.assertEqual(len(report["checks"]), 6)
+        self.assertEqual(len(report["checks"]), 7)
+        self.assertEqual(report["checks"][-1]["boundary"], "kernel")
         self.assertTrue(all(c["verdict"] == "PASS" for c in report["checks"]))
         self.assertEqual(runner.pods, {})
 
     def test_missing_local_control_is_inconclusive_and_visible_process_fails(self):
         for fault, verdict in (("process-control", "INCONCLUSIVE"), ("process-leak", "FAIL"),
-                               ("network-control", "INCONCLUSIVE"), ("network-leak", "FAIL")):
+                               ("network-control", "INCONCLUSIVE"), ("network-leak", "FAIL"),
+                               ("kernel-same", "FAIL")):
             with self.subTest(fault=fault):
                 runner = FakeRunner(boundary_fault=fault)
                 code, _ = self.run_experiment("isolation-boundaries", runner)

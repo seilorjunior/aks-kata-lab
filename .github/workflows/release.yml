@@ -18,11 +18,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Require an existing stable version tag, including manual runs
         shell: bash
         run: |
           [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo "Select an existing vMAJOR.MINOR.PATCH tag, not a branch." >&2
+            exit 1
+          }
+          grep -qE "^## ${GITHUB_REF_NAME#v}( |$)" CHANGELOG.md || {
+            echo "CHANGELOG.md has no '## ${GITHUB_REF_NAME#v}' section." >&2
             exit 1
           }
 
