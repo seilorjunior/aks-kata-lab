@@ -386,6 +386,8 @@ status_out="$(bash "$lab" status)"
 for pattern in 'Cluster: Succeeded' 'VM template: initialized' 'Billing:' 'Latest results:'; do
     grep -q "$pattern" <<< "$status_out" || { echo "Status is missing $pattern" >&2; exit 1; }
 done
+grep -q 'still running' <<< "$(LAB_MAX_HOURS=0 bash "$lab" status)" || { echo 'Status must warn about an old running lab.' >&2; exit 1; }
+if grep -q 'still running' <<< "$status_out"; then echo 'Status warned about a fresh lab.' >&2; exit 1; fi
 grep -q 'no lab resources are billing' <<< "$(KATA_TEST_EXISTS=false bash "$lab" status)"
 jq '.TemplateRequested = true' "$temporary_root/.lab/state.json" > "$temporary_root/state.tmp"
 mv -- "$temporary_root/state.tmp" "$temporary_root/.lab/state.json"

@@ -572,6 +572,11 @@ try {
     foreach ($pattern in @('Cluster: Succeeded', 'VM template: initialized', 'Billing:', 'Latest results:')) {
         if ($statusOutput -notmatch $pattern) { throw "Status output is missing '$pattern': $statusOutput" }
     }
+    if ($statusOutput -match 'still running') { throw 'Status warned about a fresh lab.' }
+    $env:LAB_MAX_HOURS = '0'
+    $oldOutput = & $lab -Action Status 6>&1 | Out-String
+    $env:LAB_MAX_HOURS = $null
+    if ($oldOutput -notmatch 'still running') { throw 'Status must warn about an old running lab.' }
     $global:kataOffline.GroupExists = $false
     $statusOutput = & $lab -Action Status 6>&1 | Out-String
     if ($statusOutput -notmatch 'no lab resources are billing') { throw 'Status must explain when nothing is billing.' }
