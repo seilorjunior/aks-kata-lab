@@ -28,6 +28,7 @@ It starts only when you click **Run workflow** and the `live-azure` environment 
 
 - Creates the azd environment `kata-ci-<run id>-<attempt>` and provisions unique resource names
   `rg-kata-ci-<run id>-<attempt>` and `aks-kata-ci-<run id>-<attempt>`. The azd hooks approve through `LAB_ASSUME_YES=1`.
+- The API server allowlist comes from `lab.config.json`. Leave `ApiServerAuthorizedIpRanges` empty for the GitHub-hosted runner unless its egress IP is explicitly allowed; hosted-runner egress ranges can change.
 - Runs `bash scripts/bash/lab.sh smoke` (optionally `--include-template`) and builds the dashboard.
 - Uploads `results/` as an artifact. It does **not** upload `.lab/` (kubeconfig, ownership token) or `.azure/`.
 - Always attempts teardown with `azd down --force --purge`. The [cleanup helper](../demo/cleanup.py) then confirms

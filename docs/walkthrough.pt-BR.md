@@ -38,6 +38,8 @@ O exercício de código **simula a execução de ferramentas de um agente**; nã
 
 Use uma assinatura **dedicada e fora de produção**. A etapa de template executa um DaemonSet privilegiado como root no nó; leia o [SECURITY.md](../SECURITY.md).
 
+O endpoint da API do AKS é público. É possível restringi-lo a CIDRs IPv4 com `ApiServerAuthorizedIpRanges` em `lab.config.json`; a lista vazia padrão deixa o acesso sem restrição. Essa opção não transforma o laboratório em uma arquitetura de produção.
+
 ## Pré-requisitos
 
 - Azure CLI **2.80.0 ou superior**, Azure Developer CLI (`azd`) e `kubectl`.
@@ -47,6 +49,8 @@ Use uma assinatura **dedicada e fora de produção**. A etapa de template execut
 - Cota de vCPU para dois nós `Standard_D4ads_v6` (8 vCPUs) na região escolhida.
 
 No Windows, `python3` pode ser o atalho da Microsoft Store, que não executa; use `python`. Não misture ferramentas e kubeconfigs do Windows com os do WSL.
+
+Para restringir a API pública antes de provisionar, defina `ApiServerAuthorizedIpRanges` em `lab.config.json` com seus CIDRs IPv4 públicos, por exemplo `["203.0.113.10/32"]` para um único IP público atual. A lista vazia mantém o acesso irrestrito. Inclua todos os IPs de saída que precisam acessar a API, caso contrário o `kubectl` será bloqueado. Os scripts rejeitam CIDRs inválidos e `0.0.0.0/0`; depois de alterar a lista, execute `azd provision` novamente para aplicar. Atualize-a se o IP público mudar.
 
 ## Início rápido
 

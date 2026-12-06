@@ -14,6 +14,8 @@ This is a community lab maintained on a best-effort basis; there is no service-l
 - Template initialization (`InitializeTemplate`) runs a **privileged, hostPID DaemonSet as node
   root**. Read [manifests/template-init.yaml](manifests/template-init.yaml) before running it, and only
   do so in a dedicated, disposable cluster.
+- The AKS API endpoint is public. `ApiServerAuthorizedIpRanges` in `lab.config.json` can restrict
+  source IPv4 CIDRs; an empty list leaves it open. This is not a replacement for identity-based access control.
 - The workloads are deterministic Python tools on synthetic data. They do not call an LLM and do not
   evaluate prompt-injection defenses.
 
