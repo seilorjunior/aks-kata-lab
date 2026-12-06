@@ -4,6 +4,7 @@
   "Location": "eastus2",
   "KubernetesVersion": "",
   "VmSize": "Standard_D4ads_v6",
+  "ApiServerAuthorizedIpRanges": [],
   "KataPool": "kata",
   "Namespace": "kata-lab"
 }

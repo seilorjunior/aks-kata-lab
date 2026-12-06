@@ -290,6 +290,17 @@ try {
     if ($global:kataOffline.Commands | Where-Object { $_ -match '^feature register ' }) {
         throw 'Inaccessible subscription registered the feature.'
     }
+    $configPath = Join-Path $temporaryRoot 'lab.config.json'
+    $testConfig = Get-Content $configPath -Raw | ConvertFrom-Json -AsHashtable
+    $testConfig.ApiServerAuthorizedIpRanges = @('0.0.0.0/0')
+    $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
+    $global:kataOffline.Commands.Clear()
+    Expect-Failure { & $lab -Action PrepareProvision -Confirm:$false } 'do not use 0.0.0.0/0'
+    if ($global:kataOffline.Commands.Count -ne 0 -or (Test-Path $statePath)) {
+        throw 'Invalid authorized IP ranges changed provisioning state.'
+    }
+    $testConfig.ApiServerAuthorizedIpRanges = @()
+    $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
     $global:kataOffline.Commands.Clear()
     $env:AZURE_SUBSCRIPTION_ID = $null
     $env:AZURE_LOCATION = $null
@@ -303,11 +314,24 @@ try {
             throw "Missing azd persistence for $key."
         }
     }
+    if (-not ($global:kataOffline.Commands | Where-Object {
+        $_ -like 'azd * env set KATA_API_SERVER_AUTHORIZED_IP_RANGES *' -and $_.Contains(' [] ')
+    })) {
+        throw 'An empty API server allowlist was not passed to azd.'
+    }
     & $lab -Action FinalizeCleanup
+    $testConfig.ApiServerAuthorizedIpRanges = @('203.0.113.10/32')
+    $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
     $env:AZURE_SUBSCRIPTION_ID = $null
     $env:AZURE_LOCATION = 'westus3'
     $global:kataOffline.Commands.Clear()
     & $lab -Action PrepareProvision -Confirm:$false
+    if (-not ($global:kataOffline.Commands | Where-Object {
+        $_ -like 'azd * env set KATA_API_SERVER_AUTHORIZED_IP_RANGES *' -and
+            $_.Contains('["203.0.113.10/32"]')
+    })) {
+        throw 'Configured API server IP ranges were not passed to azd.'
+    }
     if ($env:AZURE_LOCATION -ne 'westus3' -or
         ($global:kataOffline.Commands | Where-Object { $_ -like 'azd * env set AZURE_LOCATION *' })) {
         throw 'Bootstrap overwrote the explicitly configured region.'
@@ -320,7 +344,7 @@ try {
         throw 'Preprovision did not use the selected azd context.'
     }
     $sets = @($global:kataOffline.Commands | Where-Object { $_ -like 'azd * env set *' })
-    if ($sets.Count -ne 5) { throw 'Preprovision must populate all five Bicep-specific environment parameters.' }
+    if ($sets.Count -ne 6) { throw 'Preprovision must populate all six Bicep-specific environment parameters.' }
     $registration = @($global:kataOffline.Commands | Where-Object { $_ -match '^feature register ' })
     if ($registration.Count -ne 1) { throw 'Preview registration was not requested.' }
     if ($global:kataOffline.Commands | Where-Object { $_ -match '^(aks create|aks nodepool add|group create)' }) {

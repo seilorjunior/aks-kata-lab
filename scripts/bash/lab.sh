@@ -115,6 +115,7 @@ pool="$(jq -er .KataPool <<< "$config")"
 namespace="$(jq -er .Namespace <<< "$config")"
 vm_size="$(jq -er .VmSize <<< "$config")"
 version="$(jq -r .KubernetesVersion <<< "$config")"
+authorized_ip_ranges_json='[]'
 subscription=''
 environment=''
 state=''
@@ -374,6 +375,18 @@ case "$action" in
         azd_cli up ;;
     prepare-provision)
         [[ "$pool" == kata && "$namespace" == kata-lab ]] || die 'Keep KataPool=kata and Namespace=kata-lab.'
+        authorized_ip_ranges_json="$(jq -ce '
+            .ApiServerAuthorizedIpRanges |
+            if type == "array" and all(.[]; type == "string") then . else error("must be an array of strings") end
+        ' <<< "$config")" || die 'ApiServerAuthorizedIpRanges must be an array of IPv4 CIDR strings.'
+        python3 -c '
+import ipaddress, json, sys
+for value in json.loads(sys.argv[1]):
+    network = ipaddress.ip_network(value, strict=True)
+    if network.version != 4 or network.prefixlen == 0:
+        raise ValueError(value)
+' "$authorized_ip_ranges_json" 2>/dev/null ||
+            die 'ApiServerAuthorizedIpRanges must contain IPv4 CIDR network addresses (for example, ["203.0.113.10/32"]); do not use 0.0.0.0/0.'
         if [[ -f "$state_file" ]]; then
             read_state
         fi
@@ -400,6 +413,7 @@ case "$action" in
         azd_cli env set KATA_CLUSTER_NAME "$cluster" --environment "$environment"
         azd_cli env set KATA_KUBERNETES_VERSION "$version" --environment "$environment"
         azd_cli env set KATA_VM_SIZE "$vm_size" --environment "$environment"
+        azd_cli env set KATA_API_SERVER_AUTHORIZED_IP_RANGES "$authorized_ip_ranges_json" --environment "$environment"
         azd_cli env set KATA_OWNERSHIP_TOKEN "$(jq -er .OwnershipToken <<< "$state")" --environment "$environment"
         az_cli feature register --namespace Microsoft.ContainerService --name KataVMIsolationV2Preview -o none
         deadline=$((SECONDS + 1800))
