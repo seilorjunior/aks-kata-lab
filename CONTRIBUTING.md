@@ -25,6 +25,8 @@ bash scripts/bash/test-offline.sh
 python3 -B -m unittest discover -s tests -p "test_*.py" -v
 ```
 
+The CI also runs ShellCheck, `compileall`, kubeconform on `manifests/` and PSScriptAnalyzer; run `shellcheck -S warning scripts/bash/*.sh` locally.
+
 `.sh` files must use LF line endings (enforced by `.gitattributes`). The same checks run in GitHub Actions on
 Windows and Ubuntu.
 

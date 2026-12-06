@@ -2,7 +2,7 @@
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Preflight', 'Deploy', 'PrepareProvision', 'Configure', 'Verify', 'RunDemo', 'RunScenarios',
+    [ValidateSet('Preflight', 'Doctor', 'Deploy', 'PrepareProvision', 'Configure', 'Verify', 'RunDemo', 'RunScenarios',
         'Benchmark', 'Compare', 'Status', 'Subscriptions', 'Smoke', 'Dashboard', 'Security', 'IsolationBoundaries', 'BlastRadius', 'Concurrency',
         'Memory', 'ColdRepeat', 'PairedBenchmark', 'FailureRecovery', 'Capacity', 'AgentLoop', 'Stop', 'Start', 'InitializeTemplate', 'Cleanup', 'GuardDown',
         'FinalizeCleanup')]
@@ -124,6 +124,105 @@ function Get-Preflight {
     Write-Host "Two $($config.VmSize) nodes will be billed, plus networking/disks. Check regional and family vCPU quota."
     Write-Host 'Nested virtualization and the required node image must also be available; see README.'
     return @{ Subscription = $account.id; KubernetesVersion = $version }
+}
+
+function Get-PublicIpv4 {
+    try {
+        $url = if ($env:LAB_PUBLIC_IP_URL) { $env:LAB_PUBLIC_IP_URL } else { 'https://api.ipify.org' }
+        $address = "$(Invoke-RestMethod -Uri $url -TimeoutSec 10)".Trim()
+        $parsed = $null
+        if ([System.Net.IPAddress]::TryParse($address, [ref] $parsed) -and
+            $parsed.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+            return $address
+        }
+    }
+    catch { }
+    throw "Could not detect this machine's public IPv4 address (needs internet access). Put your CIDR in ApiServerAuthorizedIpRanges instead."
+}
+
+function Write-Check {
+    param([ValidateSet('PASS', 'WARN', 'FAIL')][string] $Level, [string] $Name, [string] $Detail)
+    Write-Host ('{0,-4} {1}: {2}' -f $Level, $Name, $Detail)
+    if ($Level -eq 'FAIL') { $script:doctorFailed = $true }
+}
+
+function Invoke-Doctor {
+    $script:doctorFailed = $false
+    foreach ($tool in @('azd', 'kubectl')) {
+        if (Get-Command $tool -ErrorAction SilentlyContinue) { Write-Check PASS "tool $tool" 'installed' }
+        else { Write-Check FAIL "tool $tool" 'not installed' }
+    }
+    try { $cli = (Invoke-Az @('version', '-o', 'json')) | ConvertFrom-Json }
+    catch { Write-Check FAIL 'azure cli' 'az version failed'; return }
+    if ([version]$cli.'azure-cli' -ge [version]'2.80.0') { Write-Check PASS 'azure cli' $cli.'azure-cli' }
+    else { Write-Check FAIL 'azure cli' "$($cli.'azure-cli'); 2.80.0 or later required" }
+    try { $account = (Invoke-Az @('account', 'show', '-o', 'json')) | ConvertFrom-Json }
+    catch { Write-Check FAIL 'subscription' 'not signed in; run az login'; return }
+    Write-Check PASS 'subscription' $account.name
+    $location = $config.Location
+    if ($config.KataPool -eq 'kata' -and $namespace -eq 'kata-lab') {
+        Write-Check PASS 'lab.config.json' 'KataPool and Namespace match the manifests'
+    }
+    else { Write-Check FAIL 'lab.config.json' 'keep KataPool=kata and Namespace=kata-lab' }
+    try {
+        $versions = (Invoke-Az @('aks', 'get-versions', '--location', $location, '-o', 'json')) | ConvertFrom-Json -AsHashtable
+        $stable = @($versions['values'] | Where-Object {
+            $_['isPreview'] -ne $true -and [version]$_['version'] -ge [version]'1.34'
+        } | Sort-Object { [version]$_.version } -Descending)
+        if ($stable.Count -eq 0) { Write-Check FAIL 'kubernetes' "no stable version >= 1.34 in $location" }
+        elseif ($config.KubernetesVersion -and [version]$config.KubernetesVersion -lt [version]'1.34') {
+            Write-Check FAIL 'kubernetes' "configured $($config.KubernetesVersion) is older than 1.34"
+        }
+        else {
+            $shown = if ($config.KubernetesVersion) { $config.KubernetesVersion } else { $stable[0].version }
+            Write-Check PASS 'kubernetes' "$shown available in $location"
+        }
+    }
+    catch { Write-Check FAIL 'kubernetes' "cannot list versions for $location" }
+    $size = $config.VmSize
+    try {
+        $sku = @((Invoke-Az @('vm', 'list-skus', '--location', $location, '--size', $size, '--all', '-o', 'json')) |
+            ConvertFrom-Json | Where-Object { $_.name -eq $size -and $_.resourceType -eq 'virtualMachines' })
+        $generation = @($sku[0].capabilities | Where-Object { $_.name -eq 'HyperVGenerations' -and $_.value -match 'V2' })
+        $blocked = @($sku[0].restrictions | Where-Object { $_.type -eq 'Location' })
+        if ($sku.Count -ne 1 -or $blocked.Count -gt 0 -or $generation.Count -ne 1) { throw 'unavailable' }
+        Write-Check PASS 'vm size' "$size available with generation 2 in $location"
+        $vcpu = @($sku[0].capabilities | Where-Object { $_.name -eq 'vCPUs' })
+        $needed = if ($vcpu.Count -eq 1) { 2 * [int]$vcpu[0].value } else { 0 }
+        try {
+            if ($needed -eq 0) { throw 'unknown vCPU count' }
+            $usage = @((Invoke-Az @('vm', 'list-usage', '--location', $location, '-o', 'json')) | ConvertFrom-Json)
+            $regionalRow = $usage | Where-Object { $_.name.value -eq 'cores' } | Select-Object -First 1
+            $regional = [int]$regionalRow.limit - [int]$regionalRow.currentValue
+            $familyRow = $usage | Where-Object { $_.name.value -ieq $sku[0].family } | Select-Object -First 1
+            $familyFree = if ($null -ne $familyRow) { [int]$familyRow.limit - [int]$familyRow.currentValue } else { $null }
+            if ($regional -lt $needed) { Write-Check FAIL 'regional vCPU quota' "$regional free, $needed needed" }
+            elseif ($null -ne $familyFree -and $familyFree -lt $needed) {
+                Write-Check FAIL 'family vCPU quota' "$familyFree free of $($sku[0].family), $needed needed"
+            }
+            else {
+                $familyText = if ($null -ne $familyFree) { $familyFree } else { 'unknown' }
+                Write-Check PASS 'vCPU quota' "$needed needed; regional $regional free, family $familyText free"
+            }
+        }
+        catch { Write-Check WARN 'vCPU quota' 'could not read usage; check it in the portal' }
+    }
+    catch { Write-Check FAIL 'vm size' "$size is unavailable, restricted, or lacks generation 2 in $location" }
+    $featureState = try {
+        "$(Invoke-Az @('feature', 'show', '--namespace', 'Microsoft.ContainerService',
+            '--name', 'KataVMIsolationV2Preview', '--query', 'properties.state', '-o', 'tsv'))".Trim()
+    } catch { '' }
+    if ($featureState -eq 'Registered') { Write-Check PASS 'preview feature' 'KataVMIsolationV2Preview registered' }
+    else {
+        $shown = if ($featureState) { $featureState } else { 'unknown' }
+        Write-Check WARN 'preview feature' "state '$shown'; PrepareProvision registers it and can take a while"
+    }
+    if (@($config.ApiServerAuthorizedIpRanges).Count -eq 0) {
+        Write-Check WARN 'api server access' 'public and unrestricted; set ApiServerAuthorizedIpRanges (use ["auto"] to allow only this machine)'
+    }
+    else {
+        Write-Check PASS 'api server access' "restricted to $(ConvertTo-Json -InputObject @($config.ApiServerAuthorizedIpRanges) -Compress)"
+    }
 }
 
 function Test-SubscriptionReadable {
@@ -421,11 +520,17 @@ function Get-ApiServerAuthorizedIpRangesJson {
     if ($config.ApiServerAuthorizedIpRanges -isnot [array]) {
         throw 'ApiServerAuthorizedIpRanges must be an array of IPv4 CIDR strings.'
     }
-    $rangesJson = if ($config.ApiServerAuthorizedIpRanges.Count -eq 0) {
+    $ranges = @($config.ApiServerAuthorizedIpRanges)
+    if ($ranges -contains 'auto') {
+        $address = Get-PublicIpv4
+        Write-Host "Restricting the AKS API server to this machine: $address/32"
+        $ranges = @($ranges | ForEach-Object { if ($_ -eq 'auto') { "$address/32" } else { $_ } } | Select-Object -Unique)
+    }
+    $rangesJson = if ($ranges.Count -eq 0) {
         '[]'
     }
     else {
-        ConvertTo-Json -InputObject $config.ApiServerAuthorizedIpRanges -Compress
+        ConvertTo-Json -InputObject $ranges -Compress
     }
     $python = Get-PythonPath
     $validation = @'
@@ -440,6 +545,9 @@ for value in json.loads(sys.argv[1]):
     $null = & $python -c $validation $rangesJson 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw 'ApiServerAuthorizedIpRanges must contain IPv4 CIDR network addresses (for example, ["203.0.113.10/32"]); do not use 0.0.0.0/0.'
+    }
+    if ($rangesJson -eq '[]') {
+        Write-Warning 'The AKS API server will be public and unrestricted. Set ApiServerAuthorizedIpRanges (["auto"] allows only this machine).'
     }
     return $rangesJson
 }
@@ -513,8 +621,8 @@ if ($Action -eq 'Subscriptions') {
     return
 }
 
-Assert-Tools
-if ($Action -notin @('Preflight', 'Deploy', 'PrepareProvision')) { Read-State }
+if ($Action -ne 'Doctor') { Assert-Tools }
+if ($Action -notin @('Preflight', 'Doctor', 'Deploy', 'PrepareProvision')) { Read-State }
 if ($Action -in @('Verify', 'RunDemo', 'RunScenarios', 'Benchmark', 'Smoke', 'Security', 'IsolationBoundaries', 'Concurrency', 'Memory', 'AgentLoop')) {
     if (-not $PSCmdlet.ShouldProcess($namespace, 'Replace the disposable lab pods and run the selected exercise')) {
         return
@@ -522,6 +630,11 @@ if ($Action -in @('Verify', 'RunDemo', 'RunScenarios', 'Benchmark', 'Smoke', 'Se
 }
 
 switch ($Action) {
+    'Doctor' {
+        Invoke-Doctor
+        if ($script:doctorFailed) { throw 'Doctor found blocking problems. Fix the FAIL lines before deploying.' }
+        Write-Host 'Doctor found no blocking problems. Warnings are advisory.'
+    }
     'Preflight' {
         $null = Get-Preflight
         Invoke-Az @('feature', 'show', '--namespace', 'Microsoft.ContainerService',
@@ -555,6 +668,7 @@ switch ($Action) {
                 AzdEnvironment = $env:AZURE_ENV_NAME
                 OwnershipToken = [guid]::NewGuid().ToString()
                 TemplateRequested = $false
+                CreatedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
             }
         }
         try {
@@ -876,6 +990,13 @@ switch ($Action) {
         if ($latest) { Write-Host "Latest results: $((@($latest) | ForEach-Object Name) -join ', ')" }
         else { Write-Host 'No local results yet.' }
         Write-Host ("Billing: {0} nodes and networking accrue charges until 'azd down' completes (see README cleanup)." -f $config.VmSize)
+        if ($cluster.power -eq 'Running' -and $script:state.PSObject.Properties['CreatedUtc']) {
+            $maxHours = if ($env:LAB_MAX_HOURS) { [int]$env:LAB_MAX_HOURS } else { 8 }
+            $ageHours = [math]::Floor(((Get-Date).ToUniversalTime() - ([datetime]$script:state.CreatedUtc).ToUniversalTime()).TotalHours)
+            if ($ageHours -ge $maxHours) {
+                Write-Host "WARNING: this lab was provisioned $ageHours hours ago and is still running. Run Stop to pause compute or azd down to delete it."
+            }
+        }
     }
     'Smoke' {
         $smokeDirectory = Join-Path $resultsDirectory ('smoke-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))

@@ -41,7 +41,10 @@ az() {
         aks\ nodepool\ list\ *) printf 'Name    Runtime          Vm                 State\nsystem  None             Standard_D4ads_v6  Succeeded\nkata    KataVmIsolation  Standard_D4ads_v6  Succeeded\n' ;;
         aks\ get-versions\ *) echo '{"values":[{"version":"1.35.0"}]}' ;;
         vm\ list-skus\ *)
-            echo '[{"name":"Standard_D4ads_v6","resourceType":"virtualMachines","restrictions":[],"capabilities":[{"name":"HyperVGenerations","value":"V2"}]}]' ;;
+            echo '[{"name":"Standard_D4ads_v6","resourceType":"virtualMachines","family":"standardDADSv6Family","restrictions":[],"capabilities":[{"name":"HyperVGenerations","value":"V2"},{"name":"vCPUs","value":"4"}]}]' ;;
+        vm\ list-usage\ *-o\ json*)
+            jq -n --argjson free "${KATA_TEST_FREE_CORES:-100}" '[{name:{value:"cores"},currentValue:0,limit:$free},
+                {name:{value:"standardDADSv6Family"},currentValue:0,limit:$free}]' ;;
         vm\ list-usage\ *) echo 'offline quota' ;;
         group\ exists\ *)
             if [[ "${KATA_TEST_FORBIDDEN:-}" == 1 ]]; then echo "ERROR: Forbidden" >&2; return 1; fi
@@ -53,7 +56,7 @@ az() {
             jq --arg owner "$KATA_TEST_OWNER" '{tags:{
                 kataLabOwner: (if $owner == "owned" then .OwnershipToken else "foreign" end),
                 "azd-env-name":.AzdEnvironment}}' "$KATA_TEST_ROOT/.lab/state.json" ;;
-        feature\ show\ *) echo Registered ;;
+        feature\ show\ *) echo "${KATA_TEST_FEATURE:-Registered}" ;;
         feature\ register\ *|provider\ register\ *|aks\ get-credentials\ *|aks\ stop\ *|aks\ start\ *) ;;
         aks\ nodepool\ show\ *)
             echo '{"osSku":"AzureLinux","workloadRuntime":"KataVmIsolation","orchestratorVersion":"1.35.0","nodeImageVersion":"AKSAzureLinux-V3gen2-202611.13.0"}' ;;
@@ -176,6 +179,17 @@ AZURE_SUBSCRIPTION_ID=offline-subscription AZURE_LOCATION=westus3 KATA_TEST_FORB
 if grep -q '^az feature register ' "$KATA_TEST_LOG"; then
     echo 'Inaccessible subscription registered a feature.' >&2; exit 1
 fi
+# doctor is read-only: it reports PASS/WARN/FAIL and never registers, creates, or deletes anything.
+: > "$KATA_TEST_LOG"
+doctor_out="$(KATA_TEST_FEATURE=NotRegistered bash "$lab" doctor)"
+grep -q '^PASS vCPU quota' <<< "$doctor_out"
+grep -q '^WARN preview feature' <<< "$doctor_out"
+grep -q '^WARN api server access' <<< "$doctor_out"
+if grep -Eq '^az (feature register|provider register|group create)|^azd ' "$KATA_TEST_LOG"; then
+    echo 'Doctor changed something.' >&2; exit 1
+fi
+KATA_TEST_FREE_CORES=4 expect_failure 'Doctor found blocking problems' bash "$lab" doctor
+KATA_TEST_CLI=2.79.0 expect_failure 'Doctor found blocking problems' bash "$lab" doctor
 jq '.ApiServerAuthorizedIpRanges=["0.0.0.0/0"]' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
 mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
 : > "$KATA_TEST_LOG"
@@ -191,6 +205,21 @@ grep -q ' env set AZURE_LOCATION eastus2 ' "$KATA_TEST_LOG"
 grep -Fq 'env set KATA_API_SERVER_AUTHORIZED_IP_RANGES []' "$KATA_TEST_LOG"
 export AZURE_SUBSCRIPTION_ID=offline-subscription
 export AZURE_LOCATION=eastus2
+bash "$lab" finalize-cleanup
+jq '.ApiServerAuthorizedIpRanges=["auto"]' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
+mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
+export AZURE_SUBSCRIPTION_ID=offline-subscription
+export AZURE_LOCATION=eastus2
+: > "$KATA_TEST_LOG"
+curl() { printf '198.51.100.7\n'; }
+export -f curl
+bash "$lab" prepare-provision --yes
+grep -Fq 'env set KATA_API_SERVER_AUTHORIZED_IP_RANGES ["198.51.100.7/32"]' "$KATA_TEST_LOG"
+jq -e '.CreatedUtc | test("^[0-9]{4}-")' "$temporary_root/.lab/state.json" >/dev/null
+curl() { printf 'not-an-ip\n'; }
+export -f curl
+expect_failure 'Could not detect' bash "$lab" prepare-provision --yes
+unset -f curl
 bash "$lab" finalize-cleanup
 jq '.ApiServerAuthorizedIpRanges=["203.0.113.10/32"]' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
 mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
