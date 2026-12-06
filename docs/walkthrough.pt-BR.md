@@ -92,6 +92,7 @@ Execute a partir da raiz do projeto.
 | Ação | PowerShell | Bash |
 | --- | --- | --- |
 | Smoke (teste de um comando) | `.\scripts\ps1\lab.ps1 -Action Smoke` | `bash scripts/bash/lab.sh smoke` |
+| Doctor (verificações somente leitura com PASS/WARN/FAIL) | `.\scripts\ps1\lab.ps1 -Action Doctor` | `bash scripts/bash/lab.sh doctor` |
 | Status e lembrete de cobrança | `.\scripts\ps1\lab.ps1 -Action Status` | `bash scripts/bash/lab.sh status` |
 | Achar assinatura utilizável | `.\scripts\ps1\lab.ps1 -Action Subscriptions -Filter <texto>` | `bash scripts/bash/lab.sh subscriptions --filter <texto>` |
 | Verificar kernel e área de trabalho | `.\scripts\ps1\lab.ps1 -Action Verify` | `bash scripts/bash/lab.sh verify` |
@@ -165,6 +166,8 @@ Principais resultados, todos de **um único cluster** (`eastus2`, Kubernetes 1.3
 Para pausar a cobrança de computação, use `Stop`; discos e IP público continuam cobrando. O fluxo de execução real no GitHub Actions é manual e está descrito em [docs/live-ci.md](live-ci.md): ele foi escrito, mas **ainda não foi executado no GitHub**.
 
 ## Custo e limpeza
+
+`Status` avisa quando um laboratório em execução passa de `LAB_MAX_HOURS` horas (padrão 8). Para limitar o acesso à API do AKS, use `ApiServerAuthorizedIpRanges`: `["auto"]` libera apenas o IPv4 público desta máquina (consultado em `api.ipify.org`); `Doctor` e `PrepareProvision` avisam quando a lista está vazia.
 
 O laboratório cria dois nós `Standard_D4ads_v6` (um de sistema e um Kata) e recursos de rede. **Eles continuam gerando cobrança, mesmo parados, até o `azd down`.** O nível Free do AKS não torna nós nem rede gratuitos. Não há preços neste repositório; use a [calculadora de preços do Azure](https://azure.microsoft.com/pricing/calculator/).
 

@@ -37,6 +37,10 @@ the 128 MiB `sizeLimit` of the memory-backed `/workspace` volume. A normal runc 
 127 MiB, but inside the Kata guest a 160 MiB write succeeded. Do not rely on `sizeLimit` as a hard cap in a Kata
 guest; the pod memory limit (2 GiB) and kubelet eviction are the real bounds. The mechanism was not investigated.
 
+**Opening egress deliberately:** [manifests/examples/allow-egress.yaml](../manifests/examples/allow-egress.yaml) is an optional,
+never-applied NetworkPolicy that allows DNS plus HTTPS to one CIDR on top of `deny-all` (policies are additive). Replace the
+documentation range with the real service, and delete the policy before `Smoke` or `Security`, whose checks expect egress to be blocked.
+
 ## Pod boundary comparison
 
 ```powershell

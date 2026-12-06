@@ -1,0 +1,28 @@
+# Optional example, never applied by the lab: NetworkPolicies are additive, so this opens DNS and HTTPS to one
+# address range on top of the namespace's deny-all policy. The sandbox-policy checks expect egress to be BLOCKED,
+# so delete this policy before running Smoke or Security.
+# Replace 203.0.113.0/24 (documentation range) with the real service CIDR before applying.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-and-one-https-range
+  namespace: kata-lab
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.0/24
+      ports:
+        - { protocol: TCP, port: 443 }
