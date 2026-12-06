@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `isolation-boundaries` prints an informational `resources` line (memory and CPUs visible in each pod).
 - `isolation-boundaries` also compares the normal-pod and Kata-guest kernel releases; identical kernels fail the check.
 - Docs tests: heading-anchor links must resolve, and `walkthrough.pt-BR.md` must keep the same sections and code blocks as `walkthrough.md`.
 - Full pt-BR walkthrough; fixed README.pt-BR.md anchors that pointed at removed headings.

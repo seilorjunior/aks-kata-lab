@@ -109,9 +109,10 @@ class IsolationBoundaryTests(ExperimentCase):
         self.assertEqual(code, 0, out)
         report = self.latest("isolation-boundaries")
         self.assertTrue(report["complete"])
-        self.assertEqual(len(report["checks"]), 7)
-        self.assertEqual(report["checks"][-1]["boundary"], "kernel")
-        self.assertTrue(all(c["verdict"] == "PASS" for c in report["checks"]))
+        self.assertEqual(len(report["checks"]), 8)
+        self.assertEqual([c["boundary"] for c in report["checks"][-2:]], ["kernel", "resources"])
+        self.assertEqual(report["checks"][-1]["kata"], {"mem_total_mib": 2048, "cpus": 1})
+        self.assertTrue(all(c["verdict"] in ("PASS", "INFO") for c in report["checks"]))
         self.assertEqual(runner.pods, {})
 
     def test_missing_local_control_is_inconclusive_and_visible_process_fails(self):

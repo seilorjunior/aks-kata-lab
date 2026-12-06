@@ -223,6 +223,9 @@ class FakeRunner:
             if "pathlib.Path(sys.argv[1]).unlink()" in code:
                 record["files"].pop(command[4], None)
                 return Result("")
+            if "MemTotal:" in code:
+                return Result(json.dumps({"mem_total_mib": 16000 if runtime is None else 2048,
+                                          "cpus": 4 if runtime is None else 1}) + "\n")
             if "os.uname().release" in code and "json.dumps" in code:
                 same = runtime is None or self.boundary_fault == "kernel-same"
                 return Result(json.dumps({"release": "6.18.58.mshv2-1.azl3" if same else "6.12.1.guest"}) + "\n")
