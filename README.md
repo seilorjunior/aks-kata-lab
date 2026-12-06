@@ -31,7 +31,7 @@ You can [run all five tools locally without Azure](docs/walkthrough.md#run-the-s
 - One Azure Linux system node and one dedicated, tainted Kata node; both default to `Standard_D4ads_v6` (8 regional/family vCPUs total).
 - Normal comparison pods use the host kernel; Kata sessions use microVMs with private memory-backed workspaces. Namespace policy denies sandbox ingress/egress.
 - Workloads run non-root with read-only roots and no service-account tokens. The optional template initializer is a **privileged host-root DaemonSet**.
-- The API endpoint is public and not IP-restricted; kubeconfig contains sensitive credentials. One node per pool is not HA, and Kata alone does not supply authorization or approval controls.
+- The API endpoint is public; `ApiServerAuthorizedIpRanges` in `lab.config.json` optionally restricts it to IPv4 CIDRs (empty by default). Kubeconfig contains sensitive credentials. One node per pool is not HA, and Kata alone does not supply authorization or approval controls.
 
 [Full architecture and tradeoffs](docs/walkthrough.md#architecture-and-decisions). Do not use sensitive data or commit `.azure/` or `.lab/`.
 
@@ -46,7 +46,7 @@ Requirements were checked on **2026-12-04**. Recheck [official setup](https://le
 
 ## Quick start (creates billable resources)
 
-Run from the repository root. First edit [lab.config.json](lab.config.json) for unused resource-group/cluster names and your VM size; keep namespace/pool names unless updating manifests. Use one azd environment per workspace. **For an existing environment, select it instead of creating another.**
+Run from the repository root. First edit [lab.config.json](lab.config.json) for unused resource-group/cluster names and your VM size; keep namespace/pool names unless updating manifests. To restrict the public AKS API, set `ApiServerAuthorizedIpRanges` to your public IPv4 CIDR(s), such as `["203.0.113.10/32"]`; an empty list leaves it unrestricted. Use one azd environment per workspace. **For an existing environment, select it instead of creating another.**
 
 PowerShell:
 
