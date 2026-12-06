@@ -471,6 +471,12 @@ try {
     $out = & $lab -Action Security 6>&1 | Out-String
     $env:LAB_ASSUME_YES = $null
     if ($out -notmatch 'enforced checks passed') { throw 'LAB_ASSUME_YES did not approve the prompt.' }
+    $out = & $lab -Action IsolationBoundaries -WhatIf 6>&1 | Out-String
+    if ($out -match 'PASS workspace|PASS process|PASS network') { throw 'IsolationBoundaries ran without approval.' }
+    $out = & $lab -Action IsolationBoundaries -Yes 6>&1 | Out-String
+    if ([regex]::Matches($out, '(?m)^PASS (workspace|process|network):').Count -ne 6) {
+        throw "IsolationBoundaries output: $out"
+    }
     $out = & $lab -Action BlastRadius -WhatIf 6>&1 | Out-String
     if ($out -match 'DEMONSTRATED') { throw 'BlastRadius ran without approval.' }
     $out = & $lab -Action BlastRadius -Yes 6>&1 | Out-String

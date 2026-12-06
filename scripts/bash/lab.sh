@@ -29,7 +29,7 @@ usage() {
 Usage: bash scripts/bash/lab.sh ACTION [OPTIONS]
 Actions: preflight, deploy, configure, verify, run-demo, run-scenarios,
          benchmark, compare, status, subscriptions, smoke, dashboard,
-         security, blast-radius, concurrency, memory, cold-repeat, capacity, agent-loop,
+         security, isolation-boundaries, blast-radius, concurrency, memory, cold-repeat, capacity, agent-loop,
          paired-benchmark, failure-recovery, stop, start, initialize-template, cleanup
 azd hooks: prepare-provision, guard-down, finalize-cleanup
 Options: --scenario all|invoice-reconciliation|incident-triage|sales-analysis|
@@ -70,7 +70,7 @@ while [[ $# -gt 0 ]]; do
 done
 case "$action" in
     help|--help|-h) usage; exit 0 ;;
-    preflight|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|blast-radius|concurrency|memory|cold-repeat|paired-benchmark|failure-recovery|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
+    preflight|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|isolation-boundaries|blast-radius|concurrency|memory|cold-repeat|paired-benchmark|failure-recovery|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
     *) die "Unknown action: $action" ;;
 esac
 [[ "$provider" == stub || "$provider" == openai ]] || die 'Provider must be stub or openai.'
@@ -363,7 +363,7 @@ PY
 
 case "$action" in preflight|deploy|prepare-provision|subscriptions|compare|dashboard|capacity) ;; *) read_state ;; esac
 case "$action" in
-    verify|run-demo|run-scenarios|benchmark|smoke|security|concurrency|memory|agent-loop) approve 'Replace disposable lab pods and run the exercise?' ;;
+    verify|run-demo|run-scenarios|benchmark|smoke|security|isolation-boundaries|concurrency|memory|agent-loop) approve 'Replace disposable lab pods and run the exercise?' ;;
 esac
 case "$action" in
     preflight)
@@ -579,10 +579,10 @@ print(f"Benchmark result: mode={sys.argv[2]} samples={len(api)} median={statisti
         mkdir -p "$root/results"
         python3 -B "$root/demo/dashboard.py" --root "$root" --output "$root/results/dashboard.html"
         printf 'Dashboard written to %s\n' "$root/results/dashboard.html" ;;
-    security)
+    security|isolation-boundaries)
         assert_runtime
         remove_sessions
-        run_experiment security ;;
+        run_experiment "$action" ;;
     concurrency|memory)
         assert_runtime
         remove_sessions

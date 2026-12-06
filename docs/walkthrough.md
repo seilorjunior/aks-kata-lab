@@ -152,6 +152,7 @@ PowerShell scripts are in [scripts/ps1](../scripts/ps1); native Bash scripts are
 | Compare latest cold and template runs | `.\scripts\ps1\lab.ps1 -Action Compare` | `bash scripts/bash/lab.sh compare` |
 | **HTML dashboard from the latest results** | `.\scripts\ps1\lab.ps1 -Action Dashboard` | `bash scripts/bash/lab.sh dashboard` |
 | Sandbox-policy checks (egress, token, root fs, ingress, ...) | `.\scripts\ps1\lab.ps1 -Action Security` | `bash scripts/bash/lab.sh security` |
+| Pod boundary comparison (opt-in) | `.\scripts\ps1\lab.ps1 -Action IsolationBoundaries` | `bash scripts/bash/lab.sh isolation-boundaries` |
 | Blast radius: privileged normal pod vs privileged Kata pod | `.\scripts\ps1\lab.ps1 -Action BlastRadius` | `bash scripts/bash/lab.sh blast-radius` |
 | Density and concurrency | `.\scripts\ps1\lab.ps1 -Action Concurrency -Parallel 6` | `bash scripts/bash/lab.sh concurrency --parallel 6` |
 | Memory per idle pod: runc vs Kata v1 vs v2 | `.\scripts\ps1\lab.ps1 -Action Memory` | `bash scripts/bash/lab.sh memory` |

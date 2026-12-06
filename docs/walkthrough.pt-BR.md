@@ -135,6 +135,7 @@ Além do smoke, há experimentos que rodam pelo mesmo módulo Python testado ([d
 | Experimento | PowerShell | Bash | Efeito |
 | --- | --- | --- | --- |
 | Verificações de política do sandbox | `.\scripts\ps1\lab.ps1 -Action Security` | `bash scripts/bash/lab.sh security` | Substitui os pods descartáveis do laboratório |
+| Comparação de isolamento entre pods | `.\scripts\ps1\lab.ps1 -Action IsolationBoundaries` | `bash scripts/bash/lab.sh isolation-boundaries` | Substitui pods descartáveis; somente validado offline |
 | Raio de explosão | `.\scripts\ps1\lab.ps1 -Action BlastRadius` | `bash scripts/bash/lab.sh blast-radius` | Roda pods **privilegiados** em outro namespace (pergunta antes) |
 | Densidade e concorrência | `.\scripts\ps1\lab.ps1 -Action Concurrency -Parallel 6` | `bash scripts/bash/lab.sh concurrency --parallel 6` | Substitui pods descartáveis |
 | Memória por pod ocioso | `.\scripts\ps1\lab.ps1 -Action Memory` | `bash scripts/bash/lab.sh memory` | Substitui pods descartáveis |

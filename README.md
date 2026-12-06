@@ -98,6 +98,7 @@ For context errors or retries, use [configuration/preflight](docs/walkthrough.md
 | Run fixture checks | `.\scripts\ps1\lab.ps1 -Action RunScenarios -Check` | `bash scripts/bash/lab.sh run-scenarios --check` |
 | Benchmark (`auto`) | `.\scripts\ps1\lab.ps1 -Action Benchmark` | `bash scripts/bash/lab.sh benchmark` |
 | Paired benchmark (billable pools, privileged template) | `.\scripts\ps1\lab.ps1 -Action PairedBenchmark -Repeats 3 -Iterations 30` | `bash scripts/bash/lab.sh paired-benchmark --repeats 3 --iterations 30` |
+| Pod boundary comparison (opt-in) | `.\scripts\ps1\lab.ps1 -Action IsolationBoundaries` | `bash scripts/bash/lab.sh isolation-boundaries` |
 | Bounded pod failure recovery (opt-in) | `.\scripts\ps1\lab.ps1 -Action FailureRecovery -Recovery safe` | `bash scripts/bash/lab.sh failure-recovery --recovery safe` |
 | Offline checks (no Azure) | `.\scripts\ps1\test-offline.ps1` | `bash scripts/bash/test-offline.sh` |
 
@@ -132,6 +133,7 @@ Reference evidence is from **one cluster on 2026-12-04**: `eastus2`, Kubernetes 
 - [English walkthrough](docs/walkthrough.md) and [guia em português](docs/walkthrough.pt-BR.md): detailed instructions retained from both original READMEs.
 - [10-minute start](docs/10-minute-start.md): short guided onboarding.
 - [Experiments](docs/experiments.md): methods, commands, evidence and limitations.
+- [Kata compatibility observations](docs/kata-compatibility.md): versioned findings and unverified areas.
 - [Live CI](docs/live-ci.md): manual Azure execution and approval requirements.
 - [Known issues](docs/known-issues.md), [FAQ](docs/faq.md), [preview watch](docs/preview-watch.md).
 - [Security](SECURITY.md), [contributing](CONTRIBUTING.md), [MIT license](LICENSE).

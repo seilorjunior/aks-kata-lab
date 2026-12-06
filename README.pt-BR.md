@@ -97,6 +97,7 @@ Para contexto, erros ou retomadas, veja [início rápido PT](docs/walkthrough.pt
 | Conferir os cinco fluxos | `.\scripts\ps1\lab.ps1 -Action RunScenarios -Check` | `bash scripts/bash/lab.sh run-scenarios --check` |
 | Benchmark (`auto`) | `.\scripts\ps1\lab.ps1 -Action Benchmark` | `bash scripts/bash/lab.sh benchmark` |
 | Benchmark pareado (pools com cobrança, template privilegiado) | `.\scripts\ps1\lab.ps1 -Action PairedBenchmark -Repeats 3 -Iterations 30` | `bash scripts/bash/lab.sh paired-benchmark --repeats 3 --iterations 30` |
+| Comparação de isolamento entre pods (opt-in) | `.\scripts\ps1\lab.ps1 -Action IsolationBoundaries` | `bash scripts/bash/lab.sh isolation-boundaries` |
 | Recuperação de falhas limitadas em pods (opt-in) | `.\scripts\ps1\lab.ps1 -Action FailureRecovery -Recovery safe` | `bash scripts/bash/lab.sh failure-recovery --recovery safe` |
 | Testes offline (sem Azure) | `.\scripts\ps1\test-offline.ps1` | `bash scripts/bash/test-offline.sh` |
 
@@ -131,6 +132,7 @@ Evidências de **um cluster em 2026-12-04**: `eastus2`, Kubernetes 1.37, imagem 
 - [Passo a passo PT](docs/walkthrough.pt-BR.md) e [guia detalhado EN](docs/walkthrough.md): instruções preservadas dos READMEs originais.
 - [Início de 10 minutos](docs/10-minute-start.md), [problemas conhecidos](docs/known-issues.md), [FAQ](docs/faq.md) (EN).
 - [Experimentos](docs/experiments.md): métodos, comandos, resultados e limites (EN).
+- [Compatibilidade Kata](docs/kata-compatibility.md): observações por versão e áreas não verificadas (EN).
 - [CI real](docs/live-ci.md): execução manual no Azure e aprovações (EN).
 - [Preview watch](docs/preview-watch.md): mudanças de disponibilidade e reverificação (EN).
 - [Segurança](SECURITY.md), [contribuição](CONTRIBUTING.md), [licença MIT](LICENSE).

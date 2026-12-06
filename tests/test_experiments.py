@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "demo"))
 
 import agent_loop  # noqa: E402
 import experiments  # noqa: E402
+import isolation  # noqa: E402
 import labkit  # noqa: E402
 from fake_tools import FakeRunner  # noqa: E402
 
@@ -101,6 +102,68 @@ class BlastRadiusTests(ExperimentCase):
         self.assertIn("INCONCLUSIVE", out)
 
 
+class IsolationBoundaryTests(ExperimentCase):
+    def test_both_directions_require_local_controls_and_cleanup(self):
+        runner = FakeRunner()
+        code, out = self.run_experiment("isolation-boundaries", runner)
+        self.assertEqual(code, 0, out)
+        report = self.latest("isolation-boundaries")
+        self.assertTrue(report["complete"])
+        self.assertEqual(len(report["checks"]), 6)
+        self.assertTrue(all(c["verdict"] == "PASS" for c in report["checks"]))
+        self.assertEqual(runner.pods, {})
+
+    def test_missing_local_control_is_inconclusive_and_visible_process_fails(self):
+        for fault, verdict in (("process-control", "INCONCLUSIVE"), ("process-leak", "FAIL"),
+                               ("network-control", "INCONCLUSIVE"), ("network-leak", "FAIL")):
+            with self.subTest(fault=fault):
+                runner = FakeRunner(boundary_fault=fault)
+                code, _ = self.run_experiment("isolation-boundaries", runner)
+                self.assertEqual(code, 1)
+                self.assertIn(verdict, [c["verdict"] for c in self.latest("isolation-boundaries")["checks"]])
+                self.assertEqual(runner.pods, {})
+
+    def test_process_probe_finds_a_real_marker_and_excludes_itself(self):
+        marker = "kata-test-marker-4c298bd9"
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", marker])
+        self.addCleanup(lambda: process.wait() if process.poll() is not None else (process.terminate(), process.wait()))
+        found = subprocess.run([sys.executable, "-c", isolation.PROCESS_SCAN, marker],
+                               capture_output=True, text=True, check=True, timeout=10)
+        self.assertTrue(json.loads(found.stdout))
+        missing = subprocess.run([sys.executable, "-c", isolation.PROCESS_SCAN, marker + "-missing"],
+                                 capture_output=True, text=True, check=True, timeout=10)
+        self.assertFalse(json.loads(missing.stdout))
+
+    def test_interrupted_probe_keeps_partial_report_and_removes_pods(self):
+        class InterruptedRunner(FakeRunner):
+            def _exec(self, argv, input_text):
+                if any("marker in stream.read().split" in item for item in argv):
+                    return labkit.Result("", "probe interrupted", 1)
+                return super()._exec(argv, input_text)
+
+        runner = InterruptedRunner()
+        code, _ = self.run_experiment("isolation-boundaries", runner)
+        self.assertEqual(code, 2)
+        report = self.latest("isolation-boundaries")
+        self.assertFalse(report["complete"])
+        self.assertEqual(len(report["checks"]), 1)
+        self.assertIn("probe interrupted", report["error"])
+        self.assertEqual(runner.pods, {})
+
+    def test_bad_probe_output_is_an_error_not_an_isolation_pass(self):
+        class InvalidRunner(FakeRunner):
+            def _exec(self, argv, input_text):
+                if any("json.dumps(pathlib.Path" in item for item in argv):
+                    return labkit.Result('"false"')
+                return super()._exec(argv, input_text)
+
+        runner = InvalidRunner()
+        code, _ = self.run_experiment("isolation-boundaries", runner)
+        self.assertEqual(code, 2)
+        self.assertIn("Invalid probe result", self.latest("isolation-boundaries")["error"])
+        self.assertEqual(runner.pods, {})
+
+
 class ConcurrencyTests(ExperimentCase):
     def test_pods_beyond_node_capacity_stay_pending_and_are_reported(self):
         runner = FakeRunner(capacity=3)
@@ -179,6 +242,7 @@ class PairedBenchmarkTests(ExperimentCase):
         report = self.latest("paired-benchmark")
         self.assertTrue(report["complete"])
         self.assertEqual(len(report["pairs"]), 3)
+        self.assertEqual(len({p["node_uid"] for p in report["pairs"]}), 3)
         self.assertEqual(runner.pools, set())
         self.assertEqual(runner.daemonsets, {})
         self.assertEqual(runner.pods, {})
@@ -193,6 +257,38 @@ class PairedBenchmarkTests(ExperimentCase):
             self.assertTrue(all(float(r["ApplicationClientSeconds"]) >= float(r["ClientSeconds"]) for r in rows))
         self.assertEqual(report["confidence_interval_seconds"]["method"].split(";")[0],
                          "95% percentile bootstrap of mean paired pool-median differences")
+
+    def test_repeated_node_identity_refuses_independent_pool_comparison(self):
+        runner = FakeRunner()
+        original = runner._get
+
+        def fixed_node(argv, namespace):
+            result = original(argv, namespace)
+            if argv[0] == "node":
+                node = json.loads(result.stdout)
+                node["metadata"]["uid"] = "same-node"
+                return labkit.Result(json.dumps(node))
+            return result
+
+        runner._get = fixed_node
+        code, _ = self.run_experiment("paired-benchmark", runner, "--repeats", "3", "--iterations", "3")
+        self.assertEqual(code, 2)
+        self.assertFalse(self.latest("paired-benchmark")["complete"])
+        self.assertEqual(len(self.latest("paired-benchmark")["pairs"]), 1)
+        self.assertEqual(runner.pools, set())
+
+    def test_different_workload_images_suppress_pooled_interval(self):
+        original = experiments.paired_samples
+
+        def different_image(lab, args, node, image, repeat, mode):
+            result = original(lab, args, node, image, repeat, mode)
+            result["image_ids"] = [f"image-{repeat}"]
+            return result
+
+        with mock.patch.object(experiments, "paired_samples", side_effect=different_image):
+            code, _ = self.run_experiment("paired-benchmark", FakeRunner(), "--repeats", "3", "--iterations", "3")
+        self.assertEqual(code, 0)
+        self.assertIn("Container image IDs", self.latest("paired-benchmark")["confidence_interval_seconds"]["reason"])
 
     def test_pool_readiness_failure_preserves_partial_report_and_cleans_owned_resources(self):
         runner = FakeRunner()

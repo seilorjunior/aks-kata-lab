@@ -417,20 +417,31 @@ def run_paired_benchmark(lab, args):
     try:
         for repeat in range(args.repeats):
             with temporary_pool(lab, args, "katapair") as (node, image):
+                node_data = json.loads(lab.kubectl("get", "node", node, "-o", "json", ns=None).stdout)
+                node_uid = node_data.get("metadata", {}).get("uid")
+                if not node_uid or any(pair["node_uid"] == node_uid for pair in pairs):
+                    raise LabError("Fresh node identity is missing or repeated; independent pool comparison refused.")
                 cold = paired_samples(lab, args, node, image, repeat, "cold")
                 initialize_pool_template(lab, args, "katapair")
                 template = paired_samples(lab, args, node, image, repeat, "template")
                 if cold["image_ids"] != template["image_ids"]:
                     raise LabError("Image IDs changed between paired modes; comparison refused.")
-                pairs.append({"repeat": repeat + 1, "node_image": image, "cold": cold, "template": template,
+                pairs.append({"repeat": repeat + 1, "node": node, "node_uid": node_uid, "node_image": image,
+                              "cold": cold, "template": template,
                               "application_median_delta": round(
                                   template["application"]["median"] - cold["application"]["median"], 6)})
         complete = True
     finally:
         deltas = [pair["application_median_delta"] for pair in pairs]
         interval = paired_interval(deltas)
-        if len({pair["node_image"] for pair in pairs}) > 1:
-            interval = {"low": None, "high": None, "reason": "Node images differ across pool pairs; pooled interval refused."}
+        if not complete:
+            interval = {"low": None, "high": None, "reason": "Incomplete benchmark; pooled interval refused."}
+        elif pairs and (any(not pair["node_image"] for pair in pairs) or
+                      len({pair["node_image"] for pair in pairs}) > 1):
+            interval = {"low": None, "high": None, "reason": "Node images missing or differ across pool pairs; pooled interval refused."}
+        elif pairs and (any(len(pair["cold"]["image_ids"]) != 1 or "" in pair["cold"]["image_ids"] for pair in pairs) or
+                        len({tuple(pair["cold"]["image_ids"]) for pair in pairs}) > 1):
+            interval = {"low": None, "high": None, "reason": "Container image IDs missing or differ across pool pairs; pooled interval refused."}
         write_result(args.results, "paired-benchmark", {
             "experiment": "paired-benchmark", "complete": complete, "pairs": pairs,
             "pool_median_deltas": stats(deltas), "confidence_interval_seconds": interval,
@@ -525,6 +536,7 @@ def build_parser():
         return p
 
     add("security")
+    add("isolation-boundaries")
     add("blast-radius")
     add("concurrency", parallel={"type": int, "default": 6}, timeout={"type": int, "default": 150})
     add("memory", parallel={"type": int, "default": 2}, settle={"type": int, "default": 45},
@@ -549,6 +561,9 @@ def main(argv=None, runner=None):
         if args.experiment == "failure-recovery":
             from recovery import run_recovery
             return run_recovery(lab, args)
+        if args.experiment == "isolation-boundaries":
+            from isolation import run_isolation_boundaries
+            return run_isolation_boundaries(lab, args)
         handlers = {"security": run_security, "blast-radius": run_blast_radius, "concurrency": run_concurrency,
                     "memory": run_memory, "cold-repeat": run_cold_repeat, "paired-benchmark": run_paired_benchmark,
                     "capacity": run_capacity}

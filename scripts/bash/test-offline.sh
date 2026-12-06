@@ -11,7 +11,7 @@ cp -- "$root/demo/scenarios.py" "$root/demo/fixtures.json" "$root/demo/coding-ta
     "$root/demo/expected.json" "$root/demo/check_expected.py" "$root/demo/dashboard.py" \
     "$root/demo/labkit.py" "$root/demo/experiments.py" "$root/demo/agent_loop.py" "$root/demo/fake_tools.py" \
     "$root/demo/security-checks.py" "$root/demo/blast-radius.py" "$temporary_root/demo/"
-cp -- "$root/demo/recovery.py" "$temporary_root/demo/"
+cp -- "$root/demo/recovery.py" "$root/demo/isolation.py" "$temporary_root/demo/"
 # The Python experiments run against a built-in fake kubectl/az (demo/fake_tools.py), never a real cluster.
 export LAB_FAKE_TOOLS=1 LAB_FAKE_PRICES=1 LAB_FAKE_SECURITY_FAIL=workspace-size-bounded
 export KATA_TEST_ROOT="$temporary_root"
@@ -312,6 +312,9 @@ done
 # Live-experiment actions (shared Python module against its fake tools).
 grep -q 'Sandbox policy: 9 of 9 enforced checks passed' <<< "$(bash "$lab" security --yes)"
 grep -q 'enforced checks passed' <<< "$(LAB_ASSUME_YES=1 bash "$lab" security < /dev/null)"
+expect_failure 'Operation not approved' bash "$lab" isolation-boundaries <<< 'n'
+boundary_out="$(bash "$lab" isolation-boundaries --yes)"
+[[ "$(grep -c '^PASS ' <<< "$boundary_out")" == 6 ]]
 expect_failure 'Operation not approved' bash "$lab" blast-radius <<< 'n'
 grep -q 'DEMONSTRATED' <<< "$(bash "$lab" blast-radius --yes)"
 grep -q 'Requested 6 concurrent Kata v2 pods: 3 Ready, 3 not Ready' <<< "$(bash "$lab" concurrency --parallel 6 --yes)"
