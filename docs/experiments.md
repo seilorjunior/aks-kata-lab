@@ -13,6 +13,7 @@ cluster, not a general claim. Kata v2 is a public preview and behavior may chang
 | Experiment | PowerShell | Bash | Changes anything? |
 | --- | --- | --- | --- |
 | [Sandbox-policy checks](#sandbox-policy-checks) | `-Action Security` | `security` | Replaces the lab's disposable pods |
+| [Pod boundary comparison](#pod-boundary-comparison) | `-Action IsolationBoundaries` | `isolation-boundaries` | Replaces disposable lab pods |
 | [Blast radius](#blast-radius) | `-Action BlastRadius` | `blast-radius` | Runs **privileged** pods in a separate namespace (asks first) |
 | [Density and concurrency](#density-and-concurrency) | `-Action Concurrency -Parallel 6` | `concurrency --parallel 6` | Replaces disposable pods |
 | [Memory per idle pod](#memory-per-idle-pod) | `-Action Memory` | `memory` | Replaces disposable pods |
@@ -35,6 +36,27 @@ no service-account token is mounted; the root filesystem is read-only; the proce
 the 128 MiB `sizeLimit` of the memory-backed `/workspace` volume. A normal runc pod stopped writing at about
 127 MiB, but inside the Kata guest a 160 MiB write succeeded. Do not rely on `sizeLimit` as a hard cap in a Kata
 guest; the pod memory limit (2 GiB) and kubelet eviction are the real bounds. The mechanism was not investigated.
+
+## Pod boundary comparison
+
+```powershell
+.\scripts\ps1\lab.ps1 -Action IsolationBoundaries
+```
+
+```bash
+bash scripts/bash/lab.sh isolation-boundaries
+```
+
+**Offline-validated only; not yet run on Azure.** A normal pod and a Kata v2 pod run on the same selected node
+under the lab namespace's deny-all policy. In each direction, a local control verifies a synthetic workspace
+marker, a unique process marker in `/proc`, and a TCP listener. The other pod then checks for that file or
+process or tries to connect. A missing local control is `INCONCLUSIVE`, not a pass; observed cross-pod access
+is a failure. Failed runs return nonzero and retain partial JSON evidence in `results/`.
+
+The workspace probe concerns separate `emptyDir` mounts, not all volume types. Process scans see only processes
+the observer can read; absence is not proof of complete process isolation. A failed TCP connection does not
+identify its cause; network policy and topology matter. These are bounded observations, not proof of resistance
+to kernel or hypervisor exploits. See the [versioned compatibility ledger](kata-compatibility.md).
 
 ## Blast radius
 
@@ -118,10 +140,11 @@ second independently checked HTTP response after readiness. Both client timings 
 mix these CSVs (`Harness=python-paired-v1`, `Readiness=python-http-v1`) with the original sleeping-container benchmark.
 CSV rows are flushed per sample, including before a later failure.
 
-Reports include mean, median, p95, min/max and sample standard deviation. The 95% bootstrap interval resamples
+Reports include mean, median, p95, min/max and sample standard deviation, plus each pool's node name and UID.
+Missing or repeated node UIDs stop the run rather than treating a reused node as independent. The 95% bootstrap interval resamples
 **independent pool-pair median differences**, not pods from the same pool. Fewer than three pairs yields no interval.
-The random seed and 10,000-resample method are recorded; differing node images across pairs suppress the pooled
-interval. A tiny pool count, fixed cold-before-template order, warming
+The random seed and 10,000-resample method are recorded; incomplete runs, missing or differing node images,
+and missing, multiple or differing container image IDs across pairs suppress the pooled interval. A tiny pool count, fixed cold-before-template order, warming
 effects, Kubernetes timestamp resolution and host/probe overhead remain limitations. An interval excluding zero is
 indicative evidence under this design, not a universal performance claim. Use at least three pairs and 30 samples per
 mode and retain raw CSVs.

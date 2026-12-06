@@ -90,7 +90,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("No smoke results yet", page)
         self.assertIn("No benchmark CSVs found yet", page)
         self.assertIn("No local lab state found", page)
-        self.assertIn("Experiments not run yet: security, blast-radius", page)
+        self.assertIn("Experiments not run yet: security, isolation-boundaries, blast-radius", page)
 
     def test_every_experiment_result_gets_a_section(self):
         sys.path.insert(0, str(ROOT / "demo"))
@@ -101,7 +101,7 @@ class DashboardTests(unittest.TestCase):
             root = Path(directory)
             common = ["--kubeconfig", "k", "--node", "n", "--results", str(root / "results"), "--resource-group", "rg",
                       "--cluster", "c", "--subscription", "s"]
-            runs = [["security"], ["blast-radius"], ["concurrency", "--parallel", "6", "--timeout", "0"],
+            runs = [["security"], ["isolation-boundaries"], ["blast-radius"], ["concurrency", "--parallel", "6", "--timeout", "0"],
                     ["memory", "--parallel", "2", "--settle", "0", "--sample-interval", "0"],
                     ["cold-repeat", "--iterations", "3", "--repeats", "2"],
                     ["paired-benchmark", "--iterations", "3", "--repeats", "3"], ["failure-recovery"],
@@ -113,7 +113,7 @@ class DashboardTests(unittest.TestCase):
                 "Mode,Iteration,Node,CreatedUtc,ReadyUtc,Seconds,ClientSeconds,NodeImage,ImageID,Harness\n"
                 + "".join(f"template,{i},n,a,b,2,0.5,AKSAzureLinux-V3gen2-202611.13.0,id,bash\n" for i in (1, 2, 3)))
             page = build_page(root)
-        for expected in ("Sandbox policy: does it actually hold?", "badge neutral", "Blast radius: the same privileged pod",
+        for expected in ("Sandbox policy: does it actually hold?", "Pod isolation boundaries", "badge neutral", "Blast radius: the same privileged pod",
                          "DEMONSTRATED", "Density and concurrency", "Predicted capacity", "Memory per idle pod", "kata-v1",
                          "Cold starts on fresh node pools", "Region capacity", "VM size not offered",
                          "Agent in the loop", "scripted stub", "within the fresh-pool spread", "not a proven speed-up",

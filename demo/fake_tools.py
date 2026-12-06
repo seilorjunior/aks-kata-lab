@@ -40,7 +40,7 @@ def template_pod(name, runtime):
 class FakeRunner:
     def __init__(self, ready_seconds=2.0, capacity=3, security_fail=None, runc_exposed=True, kata_exposed=False,
                  v1_unsupported=False, pwned=False, pools=(), fail_pool_add=False, fail_pool_delete=False,
-                 memory_reason="OOMKilled"):
+                 memory_reason="OOMKilled", boundary_fault=""):
         self.calls, self.pods, self.pools = [], {}, set(pools)
         self.ready_seconds, self.capacity = ready_seconds, capacity
         self.security_fail = os.environ.get("LAB_FAKE_SECURITY_FAIL", "") if security_fail is None else security_fail
@@ -52,6 +52,7 @@ class FakeRunner:
         self.daemonsets = {}
         self.fail_pool_add, self.fail_pool_delete = fail_pool_add, fail_pool_delete
         self.memory_reason = memory_reason
+        self.boundary_fault = boundary_fault
 
     # ------------------------------------------------------------ dispatch
     def run(self, cmd, input_text=None, check=True, timeout=None):
@@ -130,8 +131,9 @@ class FakeRunner:
         scheduled = True
         if pod["metadata"].get("labels", {}).get("lab-experiment") == "concurrency":
             scheduled = index.index(name) < self.capacity
+        address = f"10.244.1.{record['created'] + 10}" if name.startswith("boundary-") else "10.244.1.5"
         item = {"metadata": dict(pod["metadata"], creationTimestamp=iso(record["created"]), uid=f"pod-{record['created']}"), "spec": pod["spec"],
-                "status": {"podIP": "10.244.1.5", "phase": "Running" if scheduled else "Pending", "conditions": [],
+                "status": {"podIP": address, "phase": "Running" if scheduled else "Pending", "conditions": [],
                            "containerStatuses": [{"imageID": "sha256:fake"}]}}
         if scheduled:
             item["status"]["conditions"] = [{"type": "Ready", "status": "True",
@@ -213,6 +215,22 @@ class FakeRunner:
             return Result("")
         if command[:3] == ["python", "-B", "-c"]:
             code = command[3]
+            if "pathlib.Path(sys.argv[1]).write_text(sys.argv[2])" in code:
+                record["files"][command[4]] = command[5]
+                return Result("")
+            if "json.dumps(pathlib.Path(sys.argv[1]).exists())" in code:
+                return Result(json.dumps(command[4] in record["files"]) + "\n")
+            if "pathlib.Path(sys.argv[1]).unlink()" in code:
+                record["files"].pop(command[4], None)
+                return Result("")
+            if "marker in stream.read().split" in code:
+                own = record["pod"]["spec"]["containers"][0]["command"][-1] == command[4]
+                found = (own and self.boundary_fault != "process-control") or (not own and self.boundary_fault == "process-leak")
+                return Result(json.dumps(found) + "\n")
+            if "socket.create_connection((sys.argv[1], 8080)" in code:
+                local = command[4] == "127.0.0.1"
+                connected = (local and self.boundary_fault != "network-control") or (not local and self.boundary_fault == "network-leak")
+                return Result(json.dumps({"connected": connected, "detail": "connected" if connected else "TimeoutError"}))
             if "APPLICATION_READY" in code:
                 return Result("APPLICATION_READY\n")
             if "print('ALIVE')" in code:

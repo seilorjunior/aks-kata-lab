@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('Preflight', 'Deploy', 'PrepareProvision', 'Configure', 'Verify', 'RunDemo', 'RunScenarios',
-        'Benchmark', 'Compare', 'Status', 'Subscriptions', 'Smoke', 'Dashboard', 'Security', 'BlastRadius', 'Concurrency',
+        'Benchmark', 'Compare', 'Status', 'Subscriptions', 'Smoke', 'Dashboard', 'Security', 'IsolationBoundaries', 'BlastRadius', 'Concurrency',
         'Memory', 'ColdRepeat', 'PairedBenchmark', 'FailureRecovery', 'Capacity', 'AgentLoop', 'Stop', 'Start', 'InitializeTemplate', 'Cleanup', 'GuardDown',
         'FinalizeCleanup')]
     [string] $Action,
@@ -515,7 +515,7 @@ if ($Action -eq 'Subscriptions') {
 
 Assert-Tools
 if ($Action -notin @('Preflight', 'Deploy', 'PrepareProvision')) { Read-State }
-if ($Action -in @('Verify', 'RunDemo', 'RunScenarios', 'Benchmark', 'Smoke', 'Security', 'Concurrency', 'Memory', 'AgentLoop')) {
+if ($Action -in @('Verify', 'RunDemo', 'RunScenarios', 'Benchmark', 'Smoke', 'Security', 'IsolationBoundaries', 'Concurrency', 'Memory', 'AgentLoop')) {
     if (-not $PSCmdlet.ShouldProcess($namespace, 'Replace the disposable lab pods and run the selected exercise')) {
         return
     }
@@ -769,6 +769,11 @@ switch ($Action) {
         $node = Assert-Runtime
         Remove-Sessions
         Invoke-Experiment 'security' @() $node
+    }
+    'IsolationBoundaries' {
+        $node = Assert-Runtime
+        Remove-Sessions
+        Invoke-Experiment 'isolation-boundaries' @() $node
     }
     'Concurrency' {
         $node = Assert-Runtime

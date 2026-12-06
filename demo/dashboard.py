@@ -66,7 +66,7 @@ def load_benchmark(results, mode):
             "client_stats": stats(client), "node_image": rows[0].get("NodeImage", ""), "harness": rows[0].get("Harness", "")}
 
 
-EXPERIMENT_STEMS = ("security", "blast-radius", "concurrency", "memory", "cold-repeat", "paired-benchmark",
+EXPERIMENT_STEMS = ("security", "isolation-boundaries", "blast-radius", "concurrency", "memory", "cold-repeat", "paired-benchmark",
                     "failure-recovery", "capacity", "agent-loop")
 
 
@@ -237,6 +237,13 @@ def render_experiments(data):
         parts.append('<section><h2>Sandbox policy: does it actually hold?</h2>'
                      '<table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead>'
                      f'<tbody>{rows}</tbody></table>{note}</section>')
+    if "isolation-boundaries" in found:
+        report = found["isolation-boundaries"]
+        rows = [{"boundary": c["boundary"], "source": c["source"], "observer": c["observer"],
+                 "result": c["verdict"]} for c in report["checks"]]
+        parts.append('<section><h2>Pod isolation boundaries</h2>'
+                     + table(rows, ["boundary", "source", "observer", "result"])
+                     + f'<p class="meta">{esc(report["limitations"])} Complete: {esc(report["complete"])}</p></section>')
     if "blast-radius" in found:
         report = found["blast-radius"]
 
