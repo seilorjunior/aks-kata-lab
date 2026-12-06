@@ -6,6 +6,7 @@ param resourceGroupName string
 param clusterName string
 param kubernetesVersion string
 param vmSize string
+param apiServerAuthorizedIpRangesJson string = '[]'
 @minLength(1)
 param ownershipToken string
 @description('Optional monthly budget (number as text). Empty disables the budget alert.')
@@ -19,6 +20,7 @@ var tags = {
   purpose: 'kata-v2-lab'
   kataLabOwner: ownershipToken
 }
+var apiServerAuthorizedIpRanges = json(apiServerAuthorizedIpRangesJson)
 
 resource resourceGroup 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: resourceGroupName
@@ -34,6 +36,7 @@ module aks './aks.bicep' = {
     location: location
     kubernetesVersion: kubernetesVersion
     vmSize: vmSize
+    apiServerAuthorizedIpRanges: apiServerAuthorizedIpRanges
     tags: tags
     budgetAmount: budgetAmount
     budgetContactEmail: budgetContactEmail

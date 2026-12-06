@@ -75,7 +75,7 @@ Your terminal (azd + Bicep, Azure CLI hooks + kubectl)
 
 Default VM size: `Standard_D4ads_v6` for both nodes (8 regional/family vCPUs total). The Kata pool has a dedicated `NoSchedule` taint. Only matching lab pods and the explicitly opted-in initializer tolerate it.
 
-**Day 0:** AKS Base SKU with manually managed pools, not Automatic/NAP, because v2 does not support NAP. Azure CNI Overlay conserves VNet addresses; Cilium enforces the lab's deny-all ingress/egress policy. Public API access and standard outbound connectivity simplify a temporary workstation-driven lab. **The API endpoint is not IP-restricted by this lab.** Do not use sensitive data; for an enterprise environment choose private access or authorized IP ranges before provisioning.
+**Day 0:** AKS Base SKU with manually managed pools, not Automatic/NAP, because v2 does not support NAP. Azure CNI Overlay conserves VNet addresses; Cilium enforces the lab's deny-all ingress/egress policy. The API endpoint remains public, but you can restrict it to IPv4 CIDRs with `ApiServerAuthorizedIpRanges` in `lab.config.json`. The default empty list leaves it unrestricted. Do not use sensitive data; this optional allowlist is not a production security boundary.
 
 **Lab-only tradeoffs:** one node per pool, no availability-zone/SLA guarantee, and no paid observability add-ons. This minimizes the footprint but is not an HA or production blueprint. Cluster access uses the lab's generated kubeconfig (including sensitive credentials); it does not overwrite your default kubeconfig. Entra-only cluster access is not configured. OIDC and workload identity are enabled for future extensions, but this exercise uses neither Azure credentials nor service-account tokens inside pods.
 
@@ -118,7 +118,7 @@ az account list -o table
 bash scripts/bash/lab.sh preflight
 ```
 
-Edit the shared [lab.config.json](../lab.config.json) to choose unused resource-group/cluster names, VM size, and optionally a Kubernetes version (empty means newest stable >=1.34). Both shells use this same JSON configuration and `.lab/state.json` schema. The location there is only for standalone `Preflight`; **the selected azd environment's `AZURE_LOCATION` controls provisioning**. `eastus2` is only a starting value, **not a guarantee of rollout or capacity**. Keep the namespace and Kata pool names unchanged unless updating manifests too.
+Edit the shared [lab.config.json](../lab.config.json) to choose unused resource-group/cluster names, VM size, and optionally a Kubernetes version (empty means newest stable >=1.34). To limit public API access, set `ApiServerAuthorizedIpRanges` to your public IPv4 network CIDRs, for example `["203.0.113.10/32"]` for one current public IP; the empty default leaves the API unrestricted. Use network addresses (not arbitrary host addresses for wider CIDRs), and include every client egress IP that needs access or `kubectl` will be blocked. Update the list if your public IP changes, then rerun `azd provision` to apply it. The scripts reject malformed ranges and `0.0.0.0/0`; use an empty list for unrestricted access. Both shells use this same JSON configuration and `.lab/state.json` schema. The location there is only for standalone `Preflight`; **the selected azd environment's `AZURE_LOCATION` controls provisioning**. `eastus2` is only a starting value, **not a guarantee of rollout or capacity**. Keep the namespace and Kata pool names unchanged unless updating manifests too.
 
 ### Script layout and Bash equivalents
 
