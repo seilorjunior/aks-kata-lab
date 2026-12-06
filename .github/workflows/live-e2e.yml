@@ -1,8 +1,11 @@
 name: Live end-to-end (manual, costs money)
 
 # Runs the REAL lab on Azure: azd provision, the Bash smoke test, the dashboard, then azd down.
-# It never runs automatically. Read docs/live-ci.md for the one-time OIDC setup before using it.
+# It runs only on demand, or weekly when the repository variable LIVE_E2E_SCHEDULED is 'true' (opt-in, costs money).
+# Read docs/live-ci.md for the one-time OIDC setup before using it.
 on:
+  schedule:
+    - cron: '17 5 * * 1'
   workflow_dispatch:
     inputs:
       location:
@@ -26,7 +29,7 @@ concurrency:
 
 jobs:
   live:
-    if: ${{ vars.AZURE_CLIENT_ID != '' }}
+    if: ${{ vars.AZURE_CLIENT_ID != '' && (github.event_name != 'schedule' || vars.LIVE_E2E_SCHEDULED == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     # Protect this environment with required reviewers so a run cannot start without a human approving the cost.
@@ -35,7 +38,8 @@ jobs:
       AZURE_ENV_NAME: kata-ci-${{ github.run_id }}-${{ github.run_attempt }}
       KATA_RESOURCE_GROUP: rg-kata-ci-${{ github.run_id }}-${{ github.run_attempt }}
       KATA_CLUSTER_NAME: aks-kata-ci-${{ github.run_id }}-${{ github.run_attempt }}
-      AZURE_LOCATION: ${{ inputs.location }}
+      AZURE_LOCATION: ${{ inputs.location || vars.LIVE_E2E_LOCATION || 'eastus2' }}
+      LAB_ITERATIONS: ${{ inputs.iterations || '10' }}
       AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -65,6 +69,9 @@ jobs:
           jq --version
           python3 --version
 
+      - name: Doctor (read-only preflight; catches preview or quota drift before spending)
+        run: bash scripts/bash/lab.sh doctor
+
       - name: Create the azd environment
         run: >
           azd env new "$AZURE_ENV_NAME" --subscription "$AZURE_SUBSCRIPTION_ID"
@@ -75,8 +82,8 @@ jobs:
 
       - name: Smoke test (Bash scripts, real cluster)
         run: |
-          flags=(--iterations "${{ inputs.iterations }}" --yes)
-          if [[ "${{ inputs.include_template }}" == "true" ]]; then flags+=(--include-template); fi
+          flags=(--iterations "$LAB_ITERATIONS" --yes)
+          if [[ "${{ inputs.include_template || false }}" == "true" ]]; then flags+=(--include-template); fi
           bash scripts/bash/lab.sh smoke "${flags[@]}"
 
       - name: Build the dashboard

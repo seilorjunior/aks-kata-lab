@@ -30,7 +30,7 @@ Verifique a separação dos kernels e das áreas de trabalho, execute cinco ferr
 - Um nó Azure Linux de sistema e um nó Kata dedicado com taint; ambos usam `Standard_D4ads_v6` por padrão (8 vCPUs de cota regional/família no total).
 - Pods comuns usam o kernel do host; sessões Kata usam microVMs e áreas privadas em memória. A política do namespace bloqueia entrada/saída de rede.
 - Workloads sem root, raiz somente leitura e sem tokens de service account. O inicializador opcional é um **DaemonSet privilegiado como root no host**.
-- API pública; `ApiServerAuthorizedIpRanges` em `lab.config.json` permite restringi-la opcionalmente a CIDRs IPv4 (lista vazia por padrão). O kubeconfig contém credenciais sensíveis. Um nó por pool não oferece alta disponibilidade. Kata não fornece autorização ou aprovação de aplicações.
+- API pública; `ApiServerAuthorizedIpRanges` em `lab.config.json` permite restringi-la opcionalmente a CIDRs IPv4 (lista vazia por padrão; `["auto"]` libera apenas o IPv4 público desta máquina, detectado via `api.ipify.org`). O kubeconfig contém credenciais sensíveis. Um nó por pool não oferece alta disponibilidade. Kata não fornece autorização ou aprovação de aplicações.
 
 [Arquitetura e escolhas completas (EN)](docs/walkthrough.md#architecture-and-decisions). Não use dados sensíveis nem versione `.azure/` ou `.lab/`.
 
@@ -58,7 +58,7 @@ az account set --subscription '<id da assinatura>'
 azd env new kata-lab
 azd env set AZURE_SUBSCRIPTION_ID '<mesmo id da assinatura>'
 azd env set AZURE_LOCATION eastus2  # escolha uma região com rollout e capacidade
-.\scripts\ps1\lab.ps1 -Action Preflight
+.\scripts\ps1\lab.ps1 -Action Doctor
 azd up
 .\scripts\ps1\lab.ps1 -Action Smoke
 .\scripts\ps1\lab.ps1 -Action Dashboard
@@ -75,14 +75,14 @@ az account set --subscription '<id da assinatura>'
 azd env new kata-lab
 azd env set AZURE_SUBSCRIPTION_ID '<mesmo id da assinatura>'
 azd env set AZURE_LOCATION eastus2  # escolha uma região com rollout e capacidade
-bash scripts/bash/lab.sh preflight
+bash scripts/bash/lab.sh doctor
 azd up
 bash scripts/bash/lab.sh smoke
 bash scripts/bash/lab.sh dashboard
 azd down
 ```
 
-Se um comando falhar, pare e investigue antes de continuar. `eastus2` é um ponto de partida, não garantia de disponibilidade. Defina assinatura/região antes de provisionar. Preflight é somente leitura, mas não reserva capacidade; uma falha de implantação pode deixar recursos com cobrança. Não misture ferramentas/kubeconfigs do Windows com WSL; no Windows, use `python` se `python3` for o atalho da Microsoft Store.
+Se um comando falhar, pare e investigue antes de continuar. `eastus2` é um ponto de partida, não garantia de disponibilidade. Defina assinatura/região antes de provisionar. `Doctor` (um preflight somente leitura com linhas PASS/WARN/FAIL para ferramentas, CLI, Kubernetes, tamanho de VM, cota de vCPU, registro do preview e exposição da API) não reserva capacidade; uma falha de implantação pode deixar recursos com cobrança. Não misture ferramentas/kubeconfigs do Windows com WSL; no Windows, use `python` se `python3` for o atalho da Microsoft Store.
 
 O `Smoke` executa isolamento, cinco verificações dos dados de exemplo, correção de código, política do sandbox e benchmark. Termina em `SMOKE PASSED` ou `SMOKE FAILED`; logs em `results/smoke-<timestamp>/`. **Não** inicializa o template sem `-IncludeTemplate` / `--include-template`. Meça o frio primeiro: remover o inicializador não restaura partidas frias.
 
@@ -130,7 +130,7 @@ Evidências de **um cluster em 2026-12-04**: `eastus2`, Kubernetes 1.37, imagem 
 ## Documentação
 
 - [Passo a passo PT](docs/walkthrough.pt-BR.md) e [guia detalhado EN](docs/walkthrough.md): instruções preservadas dos READMEs originais.
-- [Início de 10 minutos](docs/10-minute-start.md), [problemas conhecidos](docs/known-issues.md), [FAQ](docs/faq.md) (EN).
+- [Início de 10 minutos](docs/10-minute-start.md), [árvore de diagnóstico](docs/troubleshooting.md), [problemas conhecidos](docs/known-issues.md), [FAQ](docs/faq.md), [histórico de mudanças](CHANGELOG.md) (EN).
 - [Experimentos](docs/experiments.md): métodos, comandos, resultados e limites (EN).
 - [Compatibilidade Kata](docs/kata-compatibility.md): observações por versão e áreas não verificadas (EN).
 - [CI real](docs/live-ci.md): execução manual no Azure e aprovações (EN).

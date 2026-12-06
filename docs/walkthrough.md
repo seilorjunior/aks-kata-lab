@@ -118,7 +118,7 @@ az account list -o table
 bash scripts/bash/lab.sh preflight
 ```
 
-Edit the shared [lab.config.json](../lab.config.json) to choose unused resource-group/cluster names, VM size, and optionally a Kubernetes version (empty means newest stable >=1.34). To limit public API access, set `ApiServerAuthorizedIpRanges` to your public IPv4 network CIDRs, for example `["203.0.113.10/32"]` for one current public IP; the empty default leaves the API unrestricted. Use network addresses (not arbitrary host addresses for wider CIDRs), and include every client egress IP that needs access or `kubectl` will be blocked. Update the list if your public IP changes, then rerun `azd provision` to apply it. The scripts reject malformed ranges and `0.0.0.0/0`; use an empty list for unrestricted access. Both shells use this same JSON configuration and `.lab/state.json` schema. The location there is only for standalone `Preflight`; **the selected azd environment's `AZURE_LOCATION` controls provisioning**. `eastus2` is only a starting value, **not a guarantee of rollout or capacity**. Keep the namespace and Kata pool names unchanged unless updating manifests too.
+Edit the shared [lab.config.json](../lab.config.json) to choose unused resource-group/cluster names, VM size, and optionally a Kubernetes version (empty means newest stable >=1.34). To limit public API access, set `ApiServerAuthorizedIpRanges` to your public IPv4 network CIDRs, for example `["203.0.113.10/32"]` for one current public IP; the empty default leaves the API unrestricted (`PrepareProvision` and `Doctor` warn about it). The entry `"auto"` is replaced at provisioning time with this machine's public IPv4 `/32`, requested from `https://api.ipify.org` (override with `LAB_PUBLIC_IP_URL`); it needs internet access and discloses your address to that service, so it is never the default. Use network addresses (not arbitrary host addresses for wider CIDRs), and include every client egress IP that needs access or `kubectl` will be blocked. Update the list if your public IP changes, then rerun `azd provision` to apply it. The scripts reject malformed ranges and `0.0.0.0/0`; use an empty list for unrestricted access. Both shells use this same JSON configuration and `.lab/state.json` schema. The location there is only for standalone `Preflight`; **the selected azd environment's `AZURE_LOCATION` controls provisioning**. `eastus2` is only a starting value, **not a guarantee of rollout or capacity**. Keep the namespace and Kata pool names unchanged unless updating manifests too.
 
 ### Script layout and Bash equivalents
 
@@ -136,6 +136,7 @@ PowerShell scripts are in [scripts/ps1](../scripts/ps1); native Bash scripts are
 
 | Exercise | PowerShell | Bash |
 | --- | --- | --- |
+| **Doctor** (read-only checks with PASS/WARN/FAIL) | `.\scripts\ps1\lab.ps1 -Action Doctor` | `bash scripts/bash/lab.sh doctor` |
 | Preflight | `.\scripts\ps1\lab.ps1 -Action Preflight` | `bash scripts/bash/lab.sh preflight` |
 | **One-command test** | `.\scripts\ps1\lab.ps1 -Action Smoke` | `bash scripts/bash/lab.sh smoke` |
 | Lab status and billing reminder | `.\scripts\ps1\lab.ps1 -Action Status` | `bash scripts/bash/lab.sh status` |
@@ -194,7 +195,7 @@ bash scripts/bash/lab.sh smoke --include-template   # also initializes the templ
 azd down
 ```
 
-Preflight is read-only: it checks CLI version, authentication, regional Kubernetes versions, and SKU generation/region restrictions, then displays feature state and quota usage. It does not reserve capacity, prove nested virtualization for arbitrary replacement SKUs, or guarantee the region's Kata image. Deployment performs explicit runtime/image/managed-label checks after pool creation and fails if the prerequisites are not met; created resources remain billable until cleanup.
+`Doctor` extends this with a PASS/WARN/FAIL report (tools, CLI, Kubernetes, VM size, regional/family vCPU quota against the 2 nodes, preview registration, API exposure) and exits non-zero on any FAIL. `Status` also warns when a running cluster is older than `LAB_MAX_HOURS` (default 8) so a forgotten lab does not keep billing. Preflight is read-only: it checks CLI version, authentication, regional Kubernetes versions, and SKU generation/region restrictions, then displays feature state and quota usage. It does not reserve capacity, prove nested virtualization for arbitrary replacement SKUs, or guarantee the region's Kata image. Deployment performs explicit runtime/image/managed-label checks after pool creation and fails if the prerequisites are not met; created resources remain billable until cleanup.
 
 ## 2. Deploy (costs money)
 

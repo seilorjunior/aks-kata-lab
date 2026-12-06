@@ -102,7 +102,7 @@ bash scripts/bash/lab.sh subscriptions --filter 'dev'
 
 - **Symptom:** deployment fails or the Kata pool does not come up; preflight or postprovision reports a quota, SKU, or image problem.
 - **Cause:** one or more of: not enough regional or `Standard_D4ads_v6` family vCPU quota (the lab needs 8 vCPUs, plus surge headroom); a VM size without nested virtualization support; the node image `202611.13.0` or later not yet rolled out in the chosen region. Preview availability varies by region.
-- **Fix:** run `.\scripts\ps1\lab.ps1 -Action Preflight` (or `bash scripts/bash/lab.sh preflight`), which is read-only but does not reserve capacity. Request quota, change `AZURE_LOCATION` to a region with the required image (check the [Azure Linux rollout page](https://releases.aks.azure.com/AzureLinux)), or choose another supported VM size in [lab.config.json](../lab.config.json). Created resources remain billable until `azd down`.
+- **Fix:** run `.\scripts\ps1\lab.ps1 -Action Doctor` (or `bash scripts/bash/lab.sh doctor`; `Preflight` is the shorter variant), which is read-only but does not reserve capacity. Request quota, change `AZURE_LOCATION` to a region with the required image (check the [Azure Linux rollout page](https://releases.aks.azure.com/AzureLinux)), or choose another supported VM size in [lab.config.json](../lab.config.json). Created resources remain billable until `azd down`.
 
 ## 14. The /workspace `sizeLimit` is not enforced in a Kata v2 guest
 

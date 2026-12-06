@@ -27,7 +27,7 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
 Usage: bash scripts/bash/lab.sh ACTION [OPTIONS]
-Actions: preflight, deploy, configure, verify, run-demo, run-scenarios,
+Actions: preflight, doctor, deploy, configure, verify, run-demo, run-scenarios,
          benchmark, compare, status, subscriptions, smoke, dashboard,
          security, isolation-boundaries, blast-radius, concurrency, memory, cold-repeat, capacity, agent-loop,
          paired-benchmark, failure-recovery, stop, start, initialize-template, cleanup
@@ -70,7 +70,7 @@ while [[ $# -gt 0 ]]; do
 done
 case "$action" in
     help|--help|-h) usage; exit 0 ;;
-    preflight|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|isolation-boundaries|blast-radius|concurrency|memory|cold-repeat|paired-benchmark|failure-recovery|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
+    preflight|doctor|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|isolation-boundaries|blast-radius|concurrency|memory|cold-repeat|paired-benchmark|failure-recovery|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
     *) die "Unknown action: $action" ;;
 esac
 [[ "$provider" == stub || "$provider" == openai ]] || die 'Provider must be stub or openai.'
@@ -95,7 +95,7 @@ fi
 required_tools=(az azd kubectl jq python3)
 case "$action" in
     compare|dashboard) required_tools=(jq python3) ;;
-    subscriptions) required_tools=(az jq) ;;
+    subscriptions|doctor) required_tools=(az jq) ;;
     capacity) required_tools=(az jq python3) ;;
 esac
 for tool in "${required_tools[@]}"; do
@@ -243,6 +243,92 @@ preflight() {
     printf 'Subscription: %s; region: %s; Kubernetes: %s\n' "$(jq -r .name <<< "$account")" "$location" "$version"
     printf 'Two %s nodes are billable. Check quota, nested virtualization, and regional Kata image rollout.\n' "$vm_size"
 }
+public_ipv4() {
+    command -v curl >/dev/null || return 1
+    local ip
+    ip="$(curl -fsS --max-time 10 "${LAB_PUBLIC_IP_URL:-https://api.ipify.org}")" || return 1
+    python3 -c 'import ipaddress, sys; assert ipaddress.ip_address(sys.argv[1]).version == 4' "$ip" 2>/dev/null || return 1
+    printf '%s\n' "$ip"
+}
+doctor_failed=false
+check() {
+    printf '%-4s %s: %s\n' "$1" "$2" "$3"
+    [[ "$1" != FAIL ]] || doctor_failed=true
+}
+doctor() {
+    local tool cli current account versions stable sku need_cores usage regional family_left ranges
+    for tool in azd kubectl; do
+        if command -v "$tool" >/dev/null; then check PASS "tool $tool" installed; else check FAIL "tool $tool" 'not installed'; fi
+    done
+    if ! cli="$(az_cli version -o json 2>&1)"; then
+        check FAIL 'azure cli' 'az version failed'; return
+    fi
+    current="$(jq -r '."azure-cli"' <<< "$cli")"
+    if version_ge "$current" 2.80.0; then check PASS 'azure cli' "$current"; else check FAIL 'azure cli' "$current; 2.80.0 or later required"; fi
+    if account="$(az_cli account show -o json 2>&1)"; then
+        check PASS subscription "$(jq -r .name <<< "$account")"
+    else
+        check FAIL subscription 'not signed in; run az login'; return
+    fi
+    if [[ "$pool" == kata && "$namespace" == kata-lab ]]; then
+        check PASS 'lab.config.json' 'KataPool and Namespace match the manifests'
+    else
+        check FAIL 'lab.config.json' 'keep KataPool=kata and Namespace=kata-lab'
+    fi
+    if versions="$(az_cli aks get-versions --location "$location" -o json 2>&1)"; then
+        stable="$(jq -r '[.values[] | select(.isPreview != true) |
+            select((.version | split(".") | map(tonumber)) >= [1,34])] |
+            sort_by(.version | split(".") | map(tonumber)) | last | .version // empty' <<< "$versions")"
+        if [[ -z "$stable" ]]; then
+            check FAIL kubernetes "no stable version >= 1.34 in $location"
+        elif [[ -n "$version" ]] && ! version_ge "$version" 1.34.0; then
+            check FAIL kubernetes "configured $version is older than 1.34"
+        else
+            check PASS kubernetes "${version:-$stable} available in $location"
+        fi
+    else
+        check FAIL kubernetes "cannot list versions for $location"
+    fi
+    if ! sku="$(az_cli vm list-skus --location "$location" --size "$vm_size" --all -o json 2>&1)"; then
+        check FAIL 'vm size' "cannot query $vm_size in $location"
+    elif jq -e --arg size "$vm_size" '[.[] | select(.name == $size and .resourceType == "virtualMachines")] |
+        length == 1 and (.[0] | ([.restrictions[] | select(.type == "Location")] | length == 0) and
+        ([.capabilities[] | select(.name == "HyperVGenerations" and (.value | contains("V2")))] | length == 1))' \
+        <<< "$sku" >/dev/null; then
+        check PASS 'vm size' "$vm_size available with generation 2 in $location"
+        need_cores="$(jq -r --arg size "$vm_size" '[.[] | select(.name == $size)][0] |
+            ([.capabilities[] | select(.name == "vCPUs") | .value | tonumber][0] // 0) * 2' <<< "$sku")"
+        family="$(jq -r --arg size "$vm_size" '[.[] | select(.name == $size)][0].family // empty' <<< "$sku")"
+        if (( need_cores > 0 )) && usage="$(az_cli vm list-usage --location "$location" -o json 2>&1)"; then
+            regional="$(jq -r '[.[] | select(.name.value == "cores")][0] | (.limit | tonumber) - (.currentValue | tonumber)' <<< "$usage")"
+            family_left="$(jq -r --arg family "$family" '[.[] | select((.name.value | ascii_downcase) == ($family | ascii_downcase))][0] |
+                if . == null then "unknown" else (.limit | tonumber) - (.currentValue | tonumber) end' <<< "$usage")"
+            if (( regional < need_cores )); then
+                check FAIL 'regional vCPU quota' "$regional free, $need_cores needed"
+            elif [[ "$family_left" != unknown ]] && (( family_left < need_cores )); then
+                check FAIL 'family vCPU quota' "$family_left free of $family, $need_cores needed"
+            else
+                check PASS 'vCPU quota' "$need_cores needed; regional $regional free, family ${family_left} free"
+            fi
+        else
+            check WARN 'vCPU quota' 'could not read usage; check it in the portal'
+        fi
+    else
+        check FAIL 'vm size' "$vm_size is unavailable, restricted, or lacks generation 2 in $location"
+    fi
+    current="$(az_cli feature show --namespace Microsoft.ContainerService --name KataVMIsolationV2Preview --query properties.state -o tsv 2>/dev/null || true)"
+    if [[ "$current" == Registered ]]; then
+        check PASS 'preview feature' 'KataVMIsolationV2Preview registered'
+    else
+        check WARN 'preview feature' "state '${current:-unknown}'; prepare-provision registers it and can take a while"
+    fi
+    ranges="$(jq -c '.ApiServerAuthorizedIpRanges // []' <<< "$config")"
+    if [[ "$ranges" == '[]' ]]; then
+        check WARN 'api server access' 'public and unrestricted; set ApiServerAuthorizedIpRanges (use ["auto"] to allow only this machine)'
+    else
+        check PASS 'api server access' "restricted to $ranges"
+    fi
+}
 assert_runtime() {
     local info image runtime nodes
     info="$(az_cli aks nodepool show -g "$resource_group" --cluster-name "$cluster" -n "$pool" -o json)"
@@ -361,11 +447,15 @@ print("Client-observed time includes kubectl process overhead in both modes. Thi
 PY
 }
 
-case "$action" in preflight|deploy|prepare-provision|subscriptions|compare|dashboard|capacity) ;; *) read_state ;; esac
+case "$action" in preflight|doctor|deploy|prepare-provision|subscriptions|compare|dashboard|capacity) ;; *) read_state ;; esac
 case "$action" in
     verify|run-demo|run-scenarios|benchmark|smoke|security|isolation-boundaries|concurrency|memory|agent-loop) approve 'Replace disposable lab pods and run the exercise?' ;;
 esac
 case "$action" in
+    doctor)
+        doctor
+        if $doctor_failed; then die 'Doctor found blocking problems. Fix the FAIL lines before deploying.'; fi
+        printf 'Doctor found no blocking problems. Warnings are advisory.\n' ;;
     preflight)
         preflight
         az_cli feature show --namespace Microsoft.ContainerService --name KataVMIsolationV2Preview --query properties.state -o tsv
@@ -379,6 +469,11 @@ case "$action" in
             .ApiServerAuthorizedIpRanges |
             if type == "array" and all(.[]; type == "string") then . else error("must be an array of strings") end
         ' <<< "$config")" || die 'ApiServerAuthorizedIpRanges must be an array of IPv4 CIDR strings.'
+        if jq -e 'index("auto") != null' <<< "$authorized_ip_ranges_json" >/dev/null; then
+            my_ip="$(public_ipv4)" || die 'Could not detect this machine'"'"'s public IPv4 address (needs curl and internet access). Put your CIDR in ApiServerAuthorizedIpRanges instead.'
+            authorized_ip_ranges_json="$(jq -c --arg ip "$my_ip/32" 'map(if . == "auto" then $ip else . end) | unique' <<< "$authorized_ip_ranges_json")"
+            printf 'Restricting the AKS API server to this machine: %s/32\n' "$my_ip"
+        fi
         python3 -c '
 import ipaddress, json, sys
 for value in json.loads(sys.argv[1]):
@@ -387,6 +482,8 @@ for value in json.loads(sys.argv[1]):
         raise ValueError(value)
 ' "$authorized_ip_ranges_json" 2>/dev/null ||
             die 'ApiServerAuthorizedIpRanges must contain IPv4 CIDR network addresses (for example, ["203.0.113.10/32"]); do not use 0.0.0.0/0.'
+        [[ "$authorized_ip_ranges_json" != '[]' ]] ||
+            printf 'WARNING: the AKS API server will be public and unrestricted. Set ApiServerAuthorizedIpRanges (["auto"] allows only this machine).\n' >&2
         if [[ -f "$state_file" ]]; then
             read_state
         fi
@@ -398,10 +495,10 @@ for value in json.loads(sys.argv[1]):
             owner="$(python3 -c 'import uuid; print(uuid.uuid4())')"
             state="$(jq -n --arg sub "$subscription" --arg rg "$resource_group" --arg cluster "$cluster" \
                 --arg location "$location" --arg pool "$pool" --arg namespace "$namespace" \
-                --arg env "$environment" --arg owner "$owner" \
+                --arg env "$environment" --arg owner "$owner" --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
                 '{Subscription:$sub, ResourceGroup:$rg, ClusterName:$cluster, Location:$location,
                   KataPool:$pool, Namespace:$namespace, AzdEnvironment:$env, OwnershipToken:$owner,
-                  TemplateRequested:false}')"
+                  TemplateRequested:false, CreatedUtc:$created}')"
         fi
         az_cli group exists -n "$resource_group" -o tsv >/dev/null ||
             die "Cannot read resource groups in subscription $subscription; access may be denied (Forbidden). Choose a subscription where you can create resource groups: azd env set AZURE_SUBSCRIPTION_ID <id> --environment $AZURE_ENV_NAME, then retry."
@@ -663,6 +760,12 @@ print(f"Benchmark result: mode={sys.argv[2]} samples={len(api)} median={statisti
             done
             if [[ -n "$latest" ]]; then printf 'Latest results: %s\n' "$latest"; else printf 'No local results yet.\n'; fi
             printf "Billing: %s nodes and networking accrue charges until 'azd down' completes (see README cleanup).\n" "$vm_size"
+            if [[ "$(jq -er .power <<< "$info")" == Running ]]; then
+                age_hours="$(jq -r 'if .CreatedUtc then ((now - (.CreatedUtc | fromdateiso8601)) / 3600 | floor) else empty end' <<< "$state")"
+                if [[ -n "$age_hours" ]] && (( age_hours >= ${LAB_MAX_HOURS:-8} )); then
+                    printf 'WARNING: this lab was provisioned %s hours ago and is still running. Run stop to pause compute or azd down to delete it.\n' "$age_hours"
+                fi
+            fi
         fi ;;
     subscriptions)
         all="$(az_cli account list --query "[?state=='Enabled'].{name:name,id:id}" -o json)"

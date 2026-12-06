@@ -4,6 +4,9 @@
 `azd provision`, `smoke`, the dashboard, then `azd down` plus a safety net that deletes the resource group only when
 the recorded subscription, environment, resource name, ownership token and both ownership tags match.
 It starts only when you click **Run workflow** and the `live-azure` environment approves.
+Optionally it also runs weekly (Monday 05:17 UTC) to catch preview, quota, or node-image drift, but only when the repository
+variable `LIVE_E2E_SCHEDULED` is `true`; `LIVE_E2E_LOCATION` selects the region (default `eastus2`). Each scheduled run
+bills like a manual one and still waits for `live-azure` approval. A read-only `doctor` step runs before provisioning.
 
 > **Status: written, not yet run on GitHub.** The Bash smoke test itself *was* run end to end against a real cluster
 > from Git Bash on Windows (see the README status table). This workflow, its OIDC sign-in, and azd in CI have not been

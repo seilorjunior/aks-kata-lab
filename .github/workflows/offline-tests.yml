@@ -24,6 +24,13 @@ jobs:
       - name: PowerShell offline suite
         shell: pwsh
         run: ./scripts/ps1/test-offline.ps1
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          $findings = Invoke-ScriptAnalyzer -Path scripts/ps1 -Recurse -Severity Error
+          $findings | Format-Table -AutoSize
+          if ($findings) { exit 1 }
       - name: Bicep compiles
         shell: pwsh
         run: |

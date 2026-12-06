@@ -35,6 +35,7 @@ $global:kataOffline = @{
     FailCommand = ''
     Commands = [System.Collections.Generic.List[string]]::new()
     FeatureState = 'NotRegistered'
+    FreeCores = 100
     GroupExists = $false
     ForeignOwner = $false
     HookRoot = ''
@@ -81,9 +82,15 @@ function az {
             return '{"values":[{"version":"' + $global:kataOffline.KubernetesVersion + '"}]}'
         }
         '^vm list-skus --location \S+ --size \S+ --all -o json --only-show-errors$' {
-            return '[{"name":"Standard_D4ads_v6","resourceType":"virtualMachines","restrictions":[],"capabilities":[{"name":"HyperVGenerations","value":"V1,V2"}]}]'
+            return '[{"name":"Standard_D4ads_v6","resourceType":"virtualMachines","family":"standardDADSv6Family","restrictions":[],"capabilities":[{"name":"HyperVGenerations","value":"V1,V2"},{"name":"vCPUs","value":"4"}]}]'
         }
         '^feature show .* --only-show-errors$' { return $global:kataOffline.FeatureState }
+        '^vm list-usage .* -o json --only-show-errors$' {
+            $free = $global:kataOffline.FreeCores
+            return (ConvertTo-Json -Compress -Depth 5 @(
+                @{ name = @{ value = 'cores' }; currentValue = 0; limit = $free },
+                @{ name = @{ value = 'standardDADSv6Family' }; currentValue = 0; limit = $free }))
+        }
         '^vm list-usage .* --only-show-errors$' { return 'offline quota table' }
         '^group exists .* --only-show-errors$' {
             if ($command -match ' --subscription (\S+)' -and $Matches[1] -eq $global:kataOffline.ForbiddenSubscription) {
@@ -230,6 +237,22 @@ $global:kataOffline.FailCommand = 'account show'
 Expect-Failure { & $entrypoint -Action Preflight } 'failed (exit 7)'
 $global:kataOffline.FailCommand = ''
 
+# Doctor is read-only: it reports PASS/WARN/FAIL and never registers, creates, or deletes anything.
+$global:kataOffline.Commands.Clear()
+$doctorOutput = & $entrypoint -Action Doctor 6>&1 | Out-String
+foreach ($pattern in @('PASS vCPU quota', 'WARN preview feature', 'WARN api server access')) {
+    if ($doctorOutput -notmatch $pattern) { throw "Doctor output is missing '$pattern'." }
+}
+if ($global:kataOffline.Commands | Where-Object { $_ -match '^(feature|provider) register |^group create |^azd ' }) {
+    throw 'Doctor changed something.'
+}
+$global:kataOffline.FreeCores = 4
+Expect-Failure { & $entrypoint -Action Doctor 6>&1 | Out-Null } 'Doctor found blocking problems'
+$global:kataOffline.FreeCores = 100
+$global:kataOffline.CliVersion = '2.79.0'
+Expect-Failure { & $entrypoint -Action Doctor 6>&1 | Out-Null } 'Doctor found blocking problems'
+$global:kataOffline.CliVersion = '2.80.0'
+
 $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) "kata-azd-test-$([guid]::NewGuid())"
 $savedEnvironment = @{}
 foreach ($key in @('AZURE_ENV_NAME', 'AZURE_SUBSCRIPTION_ID', 'AZURE_LOCATION', 'LAB_FAKE_TOOLS', 'LAB_FAKE_PRICES', 'LAB_FAKE_SECURITY_FAIL', 'LAB_ASSUME_YES', 'KATA_RESOURCE_GROUP', 'KATA_CLUSTER_NAME')) {
@@ -319,6 +342,25 @@ try {
     })) {
         throw 'An empty API server allowlist was not passed to azd.'
     }
+    & $lab -Action FinalizeCleanup
+    $testConfig.ApiServerAuthorizedIpRanges = @('auto')
+    $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
+    $env:AZURE_SUBSCRIPTION_ID = 'offline-subscription'
+    $env:AZURE_LOCATION = 'eastus2'
+    $global:kataOffline.Commands.Clear()
+    function global:Invoke-RestMethod { '198.51.100.7' }
+    & $lab -Action PrepareProvision -Confirm:$false 6>&1 | Out-Null
+    if (-not ($global:kataOffline.Commands | Where-Object {
+        $_ -like 'azd * env set KATA_API_SERVER_AUTHORIZED_IP_RANGES *' -and $_.Contains('["198.51.100.7/32"]')
+    })) {
+        throw 'The auto API server range was not resolved to this machine.'
+    }
+    if ((Get-Content $statePath -Raw | ConvertFrom-Json).PSObject.Properties.Name -notcontains 'CreatedUtc') {
+        throw 'State must record when the lab was provisioned.'
+    }
+    function global:Invoke-RestMethod { 'not-an-ip' }
+    Expect-Failure { & $lab -Action PrepareProvision -Confirm:$false } 'Could not detect'
+    Remove-Item function:global:Invoke-RestMethod
     & $lab -Action FinalizeCleanup
     $testConfig.ApiServerAuthorizedIpRanges = @('203.0.113.10/32')
     $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath

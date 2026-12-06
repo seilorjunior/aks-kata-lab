@@ -46,7 +46,7 @@ Requirements were checked on **2026-12-04**. Recheck [official setup](https://le
 
 ## Quick start (creates billable resources)
 
-Run from the repository root. First edit [lab.config.json](lab.config.json) for unused resource-group/cluster names and your VM size; keep namespace/pool names unless updating manifests. To restrict the public AKS API, set `ApiServerAuthorizedIpRanges` to your public IPv4 CIDR(s), such as `["203.0.113.10/32"]`; an empty list leaves it unrestricted. Use one azd environment per workspace. **For an existing environment, select it instead of creating another.**
+Run from the repository root. First edit [lab.config.json](lab.config.json) for unused resource-group/cluster names and your VM size; keep namespace/pool names unless updating manifests. To restrict the public AKS API, set `ApiServerAuthorizedIpRanges` to your public IPv4 CIDR(s), such as `["203.0.113.10/32"]`; an empty list leaves it unrestricted, and `["auto"]` allows only this machine's detected public IPv4 (needs internet; the address is requested from `api.ipify.org`). Use one azd environment per workspace. **For an existing environment, select it instead of creating another.**
 
 PowerShell:
 
@@ -59,7 +59,7 @@ az account set --subscription '<subscription id>'
 azd env new kata-lab
 azd env set AZURE_SUBSCRIPTION_ID '<same subscription id>'
 azd env set AZURE_LOCATION eastus2  # choose a region with rollout and capacity
-.\scripts\ps1\lab.ps1 -Action Preflight
+.\scripts\ps1\lab.ps1 -Action Doctor
 azd up
 .\scripts\ps1\lab.ps1 -Action Smoke
 .\scripts\ps1\lab.ps1 -Action Dashboard
@@ -76,14 +76,14 @@ az account set --subscription '<subscription id>'
 azd env new kata-lab
 azd env set AZURE_SUBSCRIPTION_ID '<same subscription id>'
 azd env set AZURE_LOCATION eastus2  # choose a region with rollout and capacity
-bash scripts/bash/lab.sh preflight
+bash scripts/bash/lab.sh doctor
 azd up
 bash scripts/bash/lab.sh smoke
 bash scripts/bash/lab.sh dashboard
 azd down
 ```
 
-Stop if any command fails; inspect the error before proceeding. `eastus2` is a starting value, not an availability guarantee. Set subscription/location explicitly before provisioning. Preflight is read-only but does not reserve capacity; deployment can fail after creating billable resources. Do not mix Windows and WSL tools or kubeconfigs.
+Stop if any command fails; inspect the error before proceeding. `eastus2` is a starting value, not an availability guarantee. Set subscription/location explicitly before provisioning. `Doctor` (a read-only preflight with PASS/WARN/FAIL lines for tools, CLI, Kubernetes, VM size, vCPU quota, preview registration and API exposure) does not reserve capacity; deployment can fail after creating billable resources. Do not mix Windows and WSL tools or kubeconfigs.
 
 `Smoke` runs isolation, five fixture checks, coding repair, sandbox-policy checks and a benchmark, producing `SMOKE PASSED` or `SMOKE FAILED` plus logs in `results/smoke-<timestamp>/`. It does **not** initialize the host template unless you request `-IncludeTemplate` / `--include-template`. Measure cold startup first; removing the initializer does not restore cold starts.
 
@@ -135,5 +135,5 @@ Reference evidence is from **one cluster on 2026-12-04**: `eastus2`, Kubernetes 
 - [Experiments](docs/experiments.md): methods, commands, evidence and limitations.
 - [Kata compatibility observations](docs/kata-compatibility.md): versioned findings and unverified areas.
 - [Live CI](docs/live-ci.md): manual Azure execution and approval requirements.
-- [Known issues](docs/known-issues.md), [FAQ](docs/faq.md), [preview watch](docs/preview-watch.md).
+- [Troubleshooting tree](docs/troubleshooting.md), [known issues](docs/known-issues.md), [FAQ](docs/faq.md), [preview watch](docs/preview-watch.md), [changelog](CHANGELOG.md).
 - [Security](SECURITY.md), [contributing](CONTRIBUTING.md), [MIT license](LICENSE).
