@@ -33,6 +33,15 @@ KERNEL = """
 import json, os
 print(json.dumps({'release': os.uname().release}))
 """
+RESOURCES = """
+import json, os
+mem = 0
+with open('/proc/meminfo') as stream:
+    for line in stream:
+        if line.startswith('MemTotal:'):
+            mem = int(line.split()[1]) // 1024
+print(json.dumps({'mem_total_mib': mem, 'cpus': os.cpu_count()}))
+"""
 
 
 def probe(lab, pod, code, argument, expected):
@@ -64,6 +73,22 @@ def kernel_check(lab, names):
     return {"boundary": "kernel", "source": names[0], "observer": names[1],
             "normal_kernel": releases[0], "kata_kernel": releases[1],
             "verdict": "PASS" if releases[0] != releases[1] else "FAIL"}
+
+
+def resources_check(lab, names):
+    seen = []
+    for name in names:
+        output = lab.exec(name, "python", "-B", "-c", RESOURCES).stdout
+        try:
+            value = json.loads(output)
+            mem, cpus = value["mem_total_mib"], value["cpus"]
+        except (json.JSONDecodeError, KeyError, TypeError) as failure:
+            raise LabError(f"Invalid resource probe result from {name}.") from failure
+        if not all(isinstance(item, int) and not isinstance(item, bool) and item > 0 for item in (mem, cpus)):
+            raise LabError(f"Invalid resource probe result from {name}.")
+        seen.append({"mem_total_mib": mem, "cpus": cpus})
+    return {"boundary": "resources", "source": names[0], "observer": names[1],
+            "normal": seen[0], "kata": seen[1], "verdict": "INFO"}
 
 
 def verdict(local, remote):
@@ -107,6 +132,7 @@ def run_isolation_boundaries(lab, args):
                            "verdict": verdict(local["connected"], remote["connected"])})
             lab.exec(source, "python", "-B", "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).unlink()", path)
         checks.append(kernel_check(lab, names))
+        checks.append(resources_check(lab, names))
         complete = True
     except LabError as failure:
         error = str(failure)
@@ -122,8 +148,13 @@ def run_isolation_boundaries(lab, args):
             write_result(args.results, "isolation-boundaries", {
                 "experiment": "isolation-boundaries", "complete": complete, "checks": checks, "error": error,
                 "limitations": "Process scans report only observable processes. Network failures do not identify their cause. "
-                               "Pod separation is not proof of hypervisor exploit resistance."})
+                               "The resources check is informational: it shows what each pod can see, not enforced limits. Pod separation is not proof of hypervisor exploit resistance."})
     for check in checks:
-        detail = (f" ({check['normal_kernel']} vs {check['kata_kernel']})" if check["boundary"] == "kernel" else "")
+        detail = ""
+        if check["boundary"] == "kernel":
+            detail = f" ({check['normal_kernel']} vs {check['kata_kernel']})"
+        elif check["boundary"] == "resources":
+            detail = " (normal {mem_total_mib} MiB/{cpus} CPUs vs Kata {kmem} MiB/{kcpus} CPUs)".format(
+                **check["normal"], kmem=check["kata"]["mem_total_mib"], kcpus=check["kata"]["cpus"])
         print(f"{check['verdict']} {check['boundary']}: {check['source']} -> {check['observer']}{detail}")
-    return 0 if all(check["verdict"] == "PASS" for check in checks) else 1
+    return 0 if all(check["verdict"] in ("PASS", "INFO") for check in checks) else 1

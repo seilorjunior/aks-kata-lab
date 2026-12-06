@@ -60,7 +60,7 @@ is a failure. Failed runs return nonzero and retain partial JSON evidence in `re
 The workspace probe concerns separate `emptyDir` mounts, not all volume types. Process scans see only processes
 the observer can read; absence is not proof of complete process isolation. A failed TCP connection does not
 identify its cause; network policy and topology matter. These are bounded observations, not proof of resistance
-to kernel or hypervisor exploits. A `kernel` check also requires the normal pod and the Kata guest to report different kernel releases. See the [versioned compatibility ledger](kata-compatibility.md).
+to kernel or hypervisor exploits. A `kernel` check also requires the normal pod and the Kata guest to report different kernel releases. An informational `resources` line shows the memory and CPU count each pod can see in `/proc/meminfo` and `os.cpu_count()`; it is not an enforced-limit test and never fails the run. See the [versioned compatibility ledger](kata-compatibility.md).
 
 ## Blast radius
 
