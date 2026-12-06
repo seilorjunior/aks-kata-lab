@@ -343,7 +343,7 @@ grep -q 'Sandbox policy: 9 of 9 enforced checks passed' <<< "$(bash "$lab" secur
 grep -q 'enforced checks passed' <<< "$(LAB_ASSUME_YES=1 bash "$lab" security < /dev/null)"
 expect_failure 'Operation not approved' bash "$lab" isolation-boundaries <<< 'n'
 boundary_out="$(bash "$lab" isolation-boundaries --yes)"
-[[ "$(grep -c '^PASS ' <<< "$boundary_out")" == 6 ]]
+[[ "$(grep -c '^PASS ' <<< "$boundary_out")" == 7 ]]
 expect_failure 'Operation not approved' bash "$lab" blast-radius <<< 'n'
 grep -q 'DEMONSTRATED' <<< "$(bash "$lab" blast-radius --yes)"
 grep -q 'Requested 6 concurrent Kata v2 pods: 3 Ready, 3 not Ready' <<< "$(bash "$lab" concurrency --parallel 6 --yes)"

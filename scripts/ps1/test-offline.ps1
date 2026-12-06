@@ -516,7 +516,7 @@ try {
     $out = & $lab -Action IsolationBoundaries -WhatIf 6>&1 | Out-String
     if ($out -match 'PASS workspace|PASS process|PASS network') { throw 'IsolationBoundaries ran without approval.' }
     $out = & $lab -Action IsolationBoundaries -Yes 6>&1 | Out-String
-    if ([regex]::Matches($out, '(?m)^PASS (workspace|process|network):').Count -ne 6) {
+    if ([regex]::Matches($out, '(?m)^PASS (workspace|process|network|kernel):').Count -ne 7) {
         throw "IsolationBoundaries output: $out"
     }
     $out = & $lab -Action BlastRadius -WhatIf 6>&1 | Out-String
