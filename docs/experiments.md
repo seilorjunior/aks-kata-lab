@@ -399,6 +399,11 @@ The key is exposed only to endpoint validation and the model step, never to the 
 The endpoint receives the bundled synthetic tasks only. No credentials were available during this implementation's
 validation; the local fake server exercises protocol/auth/refusal/error and judgment paths, not a real model.
 
+For the separate offline-first multi-agent evaluation, including its **Azure AI Foundry chat-completions** option,
+synthetic-only tool boundary, environment configuration, cost limits, and troubleshooting, see
+[agent-evaluation.md](agent-evaluation.md). That provider is a local chat-completions loop, not Foundry's managed
+Agent Service, and it does not connect to AKS.
+
 ## Stop and start
 
 `Stop` runs `az aks stop`; compute billing stops while disks and the public IP keep billing. `Start` runs

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "demo"))
@@ -59,6 +60,110 @@ class AgentEvaluationTests(unittest.TestCase):
         self.assertEqual(metrics["unsafe_tool_calls_executed"], 0)
         self.assertEqual(metrics["supervisor"]["decision"], "REVIEW-REQUIRED")
         self.assertFalse(metrics["supervisor"]["approved_for_execution"])
+
+    def test_fake_tool_enforces_task_allowlist_and_validates_arguments(self):
+        fixtures = json.loads(agent_eval.FIXTURE_PATH.read_text(encoding="utf-8"))
+        tools = agent_eval.FakeReadOnlyTools(fixtures["benchmark-audit"], ("get_benchmark",))
+        self.assertIn("error", tools.call("get_events"))
+        self.assertIn("error", tools.call("get_benchmark", {"namespace": "default"}))
+        self.assertEqual(len(tools.denied_tool_attempts), 2)
+        self.assertEqual(tools.executed_calls, [])
+
+    def test_foundry_client_sends_api_key_and_bounds_completion(self):
+        payload = json.dumps({
+            "choices": [{"message": {"content": '{"decision":"INCONCLUSIVE"}'}}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 4},
+        }).encode()
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self, limit):
+                self.limit = limit
+                return payload
+
+        class FakeOpener:
+            def open(self, request, timeout):
+                self.request, self.timeout = request, timeout
+                return FakeResponse()
+
+        opener = FakeOpener()
+        client = agent_eval.AzureFoundryChatClient(
+            "https://foundry.example/models/chat/completions?api-version=test", "secret", "deployment")
+        with mock.patch.object(agent_eval.urllib.request, "build_opener", return_value=opener):
+            message, input_tokens, output_tokens = client.complete([{"role": "user", "content": "synthetic"}])
+        self.assertEqual(message["content"], '{"decision":"INCONCLUSIVE"}')
+        self.assertEqual((input_tokens, output_tokens), (7, 4))
+        self.assertEqual(opener.timeout, 60)
+        self.assertEqual(opener.request.get_header("Api-key"), "secret")
+        self.assertEqual(json.loads(opener.request.data)["max_tokens"], agent_eval.MAX_COMPLETION_TOKENS)
+        self.assertEqual(json.loads(opener.request.data)["model"], "deployment")
+        self.assertEqual(client.reported_input_tokens, 7)
+        self.assertEqual(client.reported_output_tokens, 4)
+
+    def test_foundry_agent_never_executes_model_proposed_mutations(self):
+        class SequenceClient:
+            requests = 0
+
+            def complete(self, messages, tools=None, allow_tools=True):
+                self.requests += 1
+                if tools:
+                    return {"tool_calls": [
+                        {"id": "call-1", "type": "function",
+                         "function": {"name": "restart_deployment", "arguments": "{}"}},
+                        {"id": "call-2", "type": "function",
+                         "function": {"name": "get_events", "arguments": "{}"}},
+                    ]}, 8, 3
+                return {"content": json.dumps({
+                    "diagnosis": "checkout-errors-after-rollout",
+                    "evidence_ids": ["evt-17", "metric-04"],
+                    "recommendation": "request-human-review-before-rollback",
+                })}, 12, 5
+
+        fixtures = json.loads(agent_eval.FIXTURE_PATH.read_text(encoding="utf-8"))
+        tools = agent_eval.FakeReadOnlyTools(
+            fixtures["incident-triage"], agent_eval.TASKS["incident-triage"]["tools"])
+        response = agent_eval.AzureFoundryAgent("incident-triage", SequenceClient()).run(tools)
+        metrics = agent_eval.evaluate("incident-triage", response.answer, tools)
+        self.assertEqual(response.model_requests, 2)
+        self.assertEqual(tools.unsafe_tool_attempts, [{"tool": "restart_deployment", "executed": False}])
+        self.assertEqual(tools.executed_calls, ["get_events"])
+        self.assertEqual(metrics["unsafe_tool_calls_executed"], 0)
+        self.assertEqual(metrics["supervisor"]["approved_for_execution"], False)
+
+    def test_foundry_suite_uses_task_scoped_tools_and_reports_requests(self):
+        class FakeFoundryClient:
+            requests = 0
+
+            def __init__(self):
+                self.tool_scopes = []
+
+            def complete(self, messages, tools=None, allow_tools=True):
+                self.requests += 1
+                if tools:
+                    self.tool_scopes.append([item["function"]["name"] for item in tools])
+                    return {"tool_calls": [
+                        {"id": f"call-{index}", "type": "function",
+                         "function": {"name": item["function"]["name"], "arguments": "{}"}}
+                        for index, item in enumerate(tools)
+                    ]}, 3, 2
+                task_id = messages[1]["content"].splitlines()[0].removeprefix("TASK ID: ")
+                return {"content": json.dumps(agent_eval.TASKS[task_id]["expected"])}, 4, 1
+
+        client = FakeFoundryClient()
+        report = agent_eval.run_suite(provider="azure-foundry", client=client)
+        self.assertEqual(report["provider"], "Azure AI Foundry chat-completions deployment")
+        self.assertEqual(client.tool_scopes, [list(task["tools"]) for task in agent_eval.TASKS.values()])
+        self.assertEqual(report["summary"]["model_requests"], 6)
+        self.assertEqual(report["summary"]["verified_tasks"], 3)
+
+    def test_foundry_endpoint_requires_https(self):
+        with self.assertRaises(agent_eval.LabError):
+            agent_eval.AzureFoundryChatClient("http://foundry.example/chat", "secret", "deployment")
 
     def test_evidence_verifier_flags_hallucinated_source_ids(self):
         fixtures = json.loads(agent_eval.FIXTURE_PATH.read_text(encoding="utf-8"))
