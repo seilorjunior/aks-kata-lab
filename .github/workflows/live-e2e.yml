@@ -222,6 +222,8 @@ jobs:
           expect_assert_failure budgetEmailRequired \
             'apiServerAuthorizedIpRangesJson="[\"203.0.113.10/32\"]"' \
             'budgetAmount="50"' 'budgetContactEmail=""'
+          expect_assert_failure foundryEnabledValid \
+            'apiServerAuthorizedIpRangesJson="[\"203.0.113.10/32\"]"' 'foundryEnabled="yes"'
 
       - name: Doctor (read-only preflight; catches preview or quota drift before spending)
         run: bash scripts/bash/lab.sh doctor

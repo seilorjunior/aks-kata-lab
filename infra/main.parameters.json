@@ -11,6 +11,11 @@
     "apiServerAuthorizedIpRangesJson": { "value": "${KATA_API_SERVER_AUTHORIZED_IP_RANGES}" },
     "ownershipToken": { "value": "${KATA_OWNERSHIP_TOKEN}" },
     "budgetAmount": { "value": "${KATA_BUDGET_AMOUNT}" },
-    "budgetContactEmail": { "value": "${KATA_BUDGET_EMAIL}" }
+    "budgetContactEmail": { "value": "${KATA_BUDGET_EMAIL}" },
+    "foundryEnabled": { "value": "${KATA_ENABLE_FOUNDRY}" },
+    "foundryModelName": { "value": "${KATA_FOUNDRY_MODEL}" },
+    "foundryModelVersion": { "value": "${KATA_FOUNDRY_MODEL_VERSION}" },
+    "foundrySkuName": { "value": "${KATA_FOUNDRY_SKU}" },
+    "foundryCapacity": { "value": "${KATA_FOUNDRY_CAPACITY}" }
   }
 }

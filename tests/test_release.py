@@ -140,7 +140,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("aks get-versions --location \"$AZURE_LOCATION\"", live)
         self.assertIn(">= [1,34]", live)
         self.assertNotIn("kubernetesVersion=1.31.0", live)
-        for assertion in ("apiServerAccessConfigured", "budgetAmountNonnegative", "budgetEmailRequired"):
+        for assertion in ("apiServerAccessConfigured", "budgetAmountNonnegative", "budgetEmailRequired",
+                          "foundryEnabledValid"):
             self.assertIn(f"expect_assert_failure {assertion}", live)
         self.assertIn("steps.azd_environment.outcome == 'success'", live)
         self.assertIn("  workflow_call:", live)
@@ -159,6 +160,12 @@ class ReleaseTests(unittest.TestCase):
         main_bicep = (ROOT / "infra/main.bicep").read_text()
         self.assertIn("assert apiServerAccessConfigured", main_bicep)
         self.assertIn("assert budgetEmailRequired", main_bicep)
+        self.assertIn("assert foundryEnabledValid", main_bicep)
+        self.assertIn("module foundry './foundry.bicep' = if (deployFoundry)", main_bicep)
+        foundry_bicep = (ROOT / "infra/foundry.bicep").read_text()
+        self.assertIn("kind: 'AIServices'", foundry_bicep)
+        self.assertIn("Microsoft.CognitiveServices/accounts/deployments@2023-05-01", foundry_bicep)
+        self.assertNotIn("listKeys(", foundry_bicep)
         self.assertIn('"assertions": true', (ROOT / "bicepconfig.json").read_text())
         dependabot = (ROOT / ".github/dependabot.yml").read_text()
         self.assertIn("package-ecosystem: docker", dependabot)

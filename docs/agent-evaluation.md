@@ -44,16 +44,39 @@ OpenAI-compatible **chat-completions inference endpoint**. It is an agent loop i
 does **not** create or use Azure AI Foundry's managed Agent Service. The endpoint must accept the request format
 documented below and an `api-key` header. Other deployment protocols or authentication modes are not supported.
 
+### Provision the Foundry account and model with Bicep
+
+The lab's Bicep can provision an Azure AI Services (`AIServices`) account and a chat-model deployment in the lab
+resource group. It is **disabled by default**; enabling it is an explicit opt-in and may incur model charges.
+
+```bash
+azd env set KATA_ENABLE_FOUNDRY true
+# Optional overrides; defaults are gpt-4o-mini, version 2024-07-18, GlobalStandard, capacity 1.
+azd env set KATA_FOUNDRY_MODEL gpt-4o-mini
+azd env set KATA_FOUNDRY_MODEL_VERSION 2024-07-18
+azd env set KATA_FOUNDRY_SKU GlobalStandard
+azd env set KATA_FOUNDRY_CAPACITY 1
+azd provision
+```
+
+The account and deployment names are emitted as `AZURE_FOUNDRY_ACCOUNT_NAME`,
+`AZURE_FOUNDRY_DEPLOYMENT_NAME`, and `AZURE_FOUNDRY_MODEL_NAME` outputs. No key is output or saved by Bicep. After
+provisioning, copy the endpoint URL and API key from the Azure AI Foundry resource/deployment's endpoint details and
+set the runtime `LAB_FOUNDRY_*` variables below. Set `LAB_FOUNDRY_MODEL` to the deployment name output. For other
+models, check model availability, version, quota, and deployment SKU in the selected region; Bicep validation does not
+reserve quota or guarantee availability. `azd down` deletes the account and deployment with the rest of the lab.
+
+The endpoint has public network access enabled for the local demo client and relies on API-key authentication; protect
+the key and do not send production data. The Bicep provisions an inference account and model deployment, not a Foundry
+project or managed Agent Service.
+
 ### Configure and run
 
-1. In your Foundry project, deploy a chat model whose deployment exposes the OpenAI-compatible chat-completions
-   inference API.
-2. On that deployment's **Consume** or endpoint details page, copy the complete HTTPS chat-completions URL (including
-   its path and any API-version query parameter), the API key, and the exact deployment/model name expected in the
-   request's `model` field. Portal labels vary by deployment type. Use the URL as provided; do not guess or append an
-   API version. If the deployment does not support this request format or `api-key` authentication, this adapter
-   cannot use it.
-3. Configure credentials only in the current shell or your organization's secret manager:
+1. On the provisioned model deployment's **Consume** or endpoint details page, copy the complete HTTPS
+   chat-completions URL (including its path and any API-version query parameter) and API key. Use the URL as provided;
+   do not guess or append an API version. If using another deployment, it must support this request format and
+   `api-key` authentication.
+2. Configure credentials only in the current shell or your organization's secret manager:
 
    ```bash
    export LAB_FOUNDRY_ENDPOINT='https://<resource-host>/<chat-completions-path>?api-version=<portal-value>'
@@ -61,7 +84,7 @@ documented below and an `api-key` header. Other deployment protocols or authenti
    export LAB_FOUNDRY_MODEL='<deployment-name>'
    ```
 
-4. Explicitly opt in to network calls:
+3. Explicitly opt in to network calls:
 
    ```bash
    python3 -B demo/agent_eval.py --provider azure-foundry --results results

@@ -38,5 +38,6 @@ Done or stuck?
 | `capacity` action | Lists regions with USD per node-hour; the lab runs 2 nodes, plus disks, load balancer and egress |
 | `stop` / `start` | Stops node compute; disks and the public IP still bill |
 | `KATA_BUDGET_AMOUNT` and `KATA_BUDGET_EMAIL` (azd env) | Monthly budget alerts at 80% actual and 100% forecast; notification only, not a cap |
+| `KATA_ENABLE_FOUNDRY=true` (azd env) | Opts in to a Foundry AI Services account and model deployment; separate model charges may apply |
 | `LAB_MAX_HOURS` | Hours before `status` warns that a running lab is probably forgotten |
 | `azd down` | Ends billing for everything in the dedicated group |
