@@ -282,6 +282,10 @@ try {
     $global:kataOffline.FeatureState = 'Registered'
     $lab = Join-Path $temporaryRoot 'scripts\ps1\lab.ps1'
     $statePath = Join-Path $temporaryRoot '.lab\state.json'
+    $configPath = Join-Path $temporaryRoot 'lab.config.json'
+    $testConfig = Get-Content $configPath -Raw | ConvertFrom-Json -AsHashtable
+    $testConfig.AllowUnrestrictedApiServer = $true
+    $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
     $env:AZURE_SUBSCRIPTION_ID = $null
     $env:AZURE_LOCATION = $null
     $global:kataOffline.Commands.Clear()
@@ -319,8 +323,7 @@ try {
     if ($global:kataOffline.Commands | Where-Object { $_ -match '^feature register ' }) {
         throw 'Inaccessible subscription registered the feature.'
     }
-    $configPath = Join-Path $temporaryRoot 'lab.config.json'
-    $testConfig = Get-Content $configPath -Raw | ConvertFrom-Json -AsHashtable
+    $testConfig.AllowUnrestrictedApiServer = $false
     $testConfig.ApiServerAuthorizedIpRanges = @('0.0.0.0/0')
     $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
     $global:kataOffline.Commands.Clear()
