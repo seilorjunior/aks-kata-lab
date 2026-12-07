@@ -248,7 +248,8 @@ def sample_batch(lab, trial, batch, size, writer, stream):
             "pull-observed" in evidence)
         batch["ready"] = sum(row["Ready"] for row in batch["rows"])
         batch["failures"] = size - batch["ready"]
-        batch["throughput_pods_per_second"] = batch["ready"] / batch["ready_client_seconds"]
+        batch["throughput_pods_per_second"] = (batch["ready"] / batch["ready_client_seconds"]
+                                               if batch["ready_client_seconds"] > 0 else None)
         batch["complete"] = True
     finally:
         lab.delete(created)
@@ -267,7 +268,7 @@ def summarize(trials):
             group["failures"] += sum(not r["Ready"] for r in rows)
             group["unverified_cache_batches"] += sum(not b.get("cache_evidence_verified", False) for b in load["batches"])
             group["throughputs"].extend(b["throughput_pods_per_second"] for b in load["batches"]
-                                        if b.get("complete"))
+                                        if b.get("complete") and b.get("throughput_pods_per_second") is not None)
             pool = stats([r["Seconds"] for r in rows if r["Ready"]])
             if pool:
                 group["pool_medians"].append(pool["median"])

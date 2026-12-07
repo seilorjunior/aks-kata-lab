@@ -75,12 +75,36 @@ class PerformanceTests(unittest.TestCase):
                 for batch in load["batches"]:
                     self.assertTrue(batch["cache_evidence_verified"])
                     self.assertEqual(batch["failures"], 0)
-                    self.assertGreater(batch["throughput_pods_per_second"], 0)
+                    if batch["ready_client_seconds"] > 0:
+                        self.assertEqual(batch["throughput_pods_per_second"],
+                                         batch["ready"] / batch["ready_client_seconds"])
+                    else:
+                        self.assertIsNone(batch["throughput_pods_per_second"])
                     self.assertIn("conditions", batch["before"])
         adds = [c for c in runner.calls if c[0] == "az" and "add" in c]
         self.assertTrue(all(c[c.index("-n") + 1] == "katastudy" for c in adds))
         self.assertEqual(len(report["comparisons"]), 8)
         self.assertTrue(all(c["confidence_interval_seconds"]["low"] is None for c in report["comparisons"]))
+
+    def test_zero_duration_throughput_is_unavailable_and_excluded_from_summary(self):
+        sample_batch = performance.sample_batch
+
+        def zero_duration(lab, *args):
+            with mock.patch.object(lab, "now", return_value=1.0):
+                return sample_batch(lab, *args)
+
+        with mock.patch.object(performance, "sample_batch", side_effect=zero_duration):
+            code, report = self.run_study(FakeRunner())
+        self.assertEqual(code, 0)
+        batches = [b for t in report["trials"] for load in t["loads"] for b in load["batches"]]
+        self.assertTrue(all(b["ready_client_seconds"] == 0 for b in batches))
+        self.assertTrue(all(b["throughput_pods_per_second"] is None for b in batches))
+        self.assertTrue(all(g["batch_throughput_pods_per_second"] is None for g in report["summary"]))
+
+        batches[0]["throughput_pods_per_second"] = 2.0
+        summary = performance.summarize(report["trials"])
+        self.assertEqual(sum(g["batch_throughput_pods_per_second"]["n"]
+                             for g in summary if g["batch_throughput_pods_per_second"]), 1)
 
     def test_multiple_images_and_independent_pool_intervals_are_kept_separate(self):
         second = IMAGE.replace("a" * 64, "b" * 64)

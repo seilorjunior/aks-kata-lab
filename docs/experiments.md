@@ -278,7 +278,8 @@ calibration tables. Reports distinguish:
 - Pod creation-to-Ready p50/p95, failures, independent pool-median counts and descriptive phase statistics.
 - Batch submission duration and client-observed ready duration; submission is bounded but uses sequential kubectl
   create calls, not simultaneous API requests. Throughput is successful pods divided by that client duration,
-  so it includes client/API overhead. The final smaller batch is recorded with its actual requested size.
+  so it includes client/API overhead. A zero-duration batch has unavailable throughput and is omitted from throughput
+  summaries. The final smaller batch is recorded with its actual requested size.
 - Application import/server-bind duration from an application-local monotonic clock (`ApplicationInitSeconds`).
   It excludes interpreter startup, guest boot and the subsequent readiness-probe interval.
 - Five post-start calibration execs per trial, each reporting in-guest HTTP time and outer exec round-trip time.
