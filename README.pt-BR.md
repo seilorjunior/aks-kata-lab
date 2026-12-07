@@ -30,7 +30,7 @@ Verifique a separação dos kernels e das áreas de trabalho, execute cinco ferr
 - Um nó Azure Linux de sistema e um nó Kata dedicado com taint; ambos usam `Standard_D4ads_v6` por padrão (8 vCPUs de cota regional/família no total).
 - Pods comuns usam o kernel do host; sessões Kata usam microVMs e áreas privadas em memória. A política do namespace bloqueia entrada/saída de rede.
 - Workloads sem root, raiz somente leitura e sem tokens de service account. O inicializador opcional é um **DaemonSet privilegiado como root no host**.
-- API pública; `ApiServerAuthorizedIpRanges` em `lab.config.json` permite restringi-la opcionalmente a CIDRs IPv4 (lista vazia por padrão; `["auto"]` libera apenas o IPv4 público desta máquina, detectado via `api.ipify.org`). O kubeconfig contém credenciais sensíveis. Um nó por pool não oferece alta disponibilidade. Kata não fornece autorização ou aprovação de aplicações.
+- API pública; o provisionamento exige CIDRs IPv4 em `ApiServerAuthorizedIpRanges`, a menos que você defina explicitamente `AllowUnrestrictedApiServer` como `true` (ou `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` para uma execução). O kubeconfig contém credenciais sensíveis. Um nó por pool não oferece alta disponibilidade. Kata não fornece autorização ou aprovação de aplicações.
 
 [Arquitetura e escolhas completas (EN)](docs/walkthrough.md#architecture-and-decisions). Não use dados sensíveis nem versione `.azure/` ou `.lab/`.
 
@@ -45,7 +45,7 @@ Requisitos conferidos em **2026-12-04**. Confira novamente a [configuração ofi
 
 ## Início rápido (cria recursos com cobrança)
 
-Execute na raiz do repositório. Ajuste [lab.config.json](lab.config.json) para nomes de grupo/cluster ainda não usados e tamanho da VM; mantenha namespace/pool se não ajustar os manifests. Para restringir a API pública do AKS, defina `ApiServerAuthorizedIpRanges` com CIDR(s) IPv4 público(s), por exemplo `["203.0.113.10/32"]`; uma lista vazia deixa o acesso sem restrição. Use um ambiente azd por workspace. **Se já existe um ambiente, selecione-o em vez de criar outro.**
+Execute na raiz do repositório. Ajuste [lab.config.json](lab.config.json) para nomes de grupo/cluster ainda não usados e tamanho da VM; mantenha namespace/pool se não ajustar os manifests. Defina `ApiServerAuthorizedIpRanges` com CIDR(s) IPv4 público(s), por exemplo `["203.0.113.10/32"]`; `["auto"]` limita o acesso ao IPv4 público detectado nesta máquina. A lista vazia padrão é rejeitada, a menos que `AllowUnrestrictedApiServer` seja definido explicitamente como `true`; para uma execução, use `LAB_ALLOW_UNRESTRICTED_API_SERVER=1`. Use um ambiente azd por workspace. **Se já existe um ambiente, selecione-o em vez de criar outro.**
 
 PowerShell:
 

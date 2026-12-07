@@ -118,6 +118,15 @@ for tool in "${required_tools[@]}"; do
     command -v "$tool" >/dev/null || die "Install $tool before running this action."
 done
 config="$(cat "$root/lab.config.json")"
+unrestricted_api_override="${LAB_ALLOW_UNRESTRICTED_API_SERVER:-}"
+[[ -z "$unrestricted_api_override" || "$unrestricted_api_override" == 1 ]] ||
+    die 'LAB_ALLOW_UNRESTRICTED_API_SERVER accepts only 1 when explicitly allowing unrestricted API access.'
+allow_unrestricted_api_server="$(jq -er '
+    if has("AllowUnrestrictedApiServer") then
+        .AllowUnrestrictedApiServer | if type == "boolean" then tostring else error("must be a boolean") end
+    else "false" end
+' <<< "$config")" || die 'AllowUnrestrictedApiServer must be a boolean.'
+[[ "$unrestricted_api_override" != 1 ]] || allow_unrestricted_api_server=true
 resource_group="$(jq -er .ResourceGroup <<< "$config")"
 cluster="$(jq -er .ClusterName <<< "$config")"
 resource_group="${KATA_RESOURCE_GROUP:-$resource_group}"
@@ -339,8 +348,10 @@ doctor() {
         check WARN 'preview feature' "state '${current:-unknown}'; prepare-provision registers it and can take a while"
     fi
     ranges="$(jq -c '.ApiServerAuthorizedIpRanges // []' <<< "$config")"
-    if [[ "$ranges" == '[]' ]]; then
-        check WARN 'api server access' 'public and unrestricted; set ApiServerAuthorizedIpRanges (use ["auto"] to allow only this machine)'
+    if [[ "$ranges" == '[]' && "$allow_unrestricted_api_server" != true ]]; then
+        check FAIL 'api server access' 'unrestricted access is disabled; set ApiServerAuthorizedIpRanges or explicitly set AllowUnrestrictedApiServer=true'
+    elif [[ "$ranges" == '[]' ]]; then
+        check WARN 'api server access' 'public and unrestricted by explicit opt-in; use only for a disposable lab'
     else
         check PASS 'api server access' "restricted to $ranges"
     fi
@@ -498,8 +509,11 @@ for value in json.loads(sys.argv[1]):
         raise ValueError(value)
 ' "$authorized_ip_ranges_json" 2>/dev/null ||
             die 'ApiServerAuthorizedIpRanges must contain IPv4 CIDR network addresses (for example, ["203.0.113.10/32"]); do not use 0.0.0.0/0.'
+        if [[ "$authorized_ip_ranges_json" == '[]' && "$allow_unrestricted_api_server" != true ]]; then
+            die 'Unrestricted AKS API access is disabled. Set ApiServerAuthorizedIpRanges, or explicitly set AllowUnrestrictedApiServer=true (or LAB_ALLOW_UNRESTRICTED_API_SERVER=1).'
+        fi
         [[ "$authorized_ip_ranges_json" != '[]' ]] ||
-            printf 'WARNING: the AKS API server will be public and unrestricted. Set ApiServerAuthorizedIpRanges (["auto"] allows only this machine).\n' >&2
+            printf 'WARNING: explicitly allowing a public, unrestricted AKS API endpoint for this disposable lab.\n' >&2
         if [[ -f "$state_file" ]]; then
             read_state
         fi
@@ -527,6 +541,7 @@ for value in json.loads(sys.argv[1]):
         azd_cli env set KATA_KUBERNETES_VERSION "$version" --environment "$environment"
         azd_cli env set KATA_VM_SIZE "$vm_size" --environment "$environment"
         azd_cli env set KATA_API_SERVER_AUTHORIZED_IP_RANGES "$authorized_ip_ranges_json" --environment "$environment"
+        azd_cli env set KATA_ALLOW_UNRESTRICTED_API_SERVER "$allow_unrestricted_api_server" --environment "$environment"
         azd_cli env set KATA_OWNERSHIP_TOKEN "$(jq -er .OwnershipToken <<< "$state")" --environment "$environment"
         az_cli feature register --namespace Microsoft.ContainerService --name KataVMIsolationV2Preview -o none
         deadline=$((SECONDS + 1800))

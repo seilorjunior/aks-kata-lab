@@ -43,6 +43,20 @@ if ($Action -eq 'PerformanceStudy' -and $Parallel -gt 3) {
 if ($Yes -or $env:LAB_ASSUME_YES -eq '1') { $ConfirmPreference = 'None' }
 $projectRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $config = Get-Content -LiteralPath (Join-Path $projectRoot 'lab.config.json') -Raw | ConvertFrom-Json -AsHashtable
+$unrestrictedApiOverride = $env:LAB_ALLOW_UNRESTRICTED_API_SERVER
+if ($unrestrictedApiOverride -and $unrestrictedApiOverride -ne '1') {
+    throw 'LAB_ALLOW_UNRESTRICTED_API_SERVER accepts only 1 when explicitly allowing unrestricted API access.'
+}
+$allowUnrestrictedApiServer = $false
+if ($config.Contains('AllowUnrestrictedApiServer')) {
+    if ($config.AllowUnrestrictedApiServer -isnot [bool]) {
+        throw 'AllowUnrestrictedApiServer must be a boolean.'
+    }
+    $allowUnrestrictedApiServer = $config.AllowUnrestrictedApiServer
+}
+if ($unrestrictedApiOverride -eq '1') {
+    $allowUnrestrictedApiServer = $true
+}
 foreach ($entry in @{ KATA_RESOURCE_GROUP = 'ResourceGroup'; KATA_CLUSTER_NAME = 'ClusterName' }.GetEnumerator()) {
     $value = [Environment]::GetEnvironmentVariable($entry.Key)
     if ($value) {
@@ -224,8 +238,11 @@ function Invoke-Doctor {
         $shown = if ($featureState) { $featureState } else { 'unknown' }
         Write-Check WARN 'preview feature' "state '$shown'; PrepareProvision registers it and can take a while"
     }
-    if (@($config.ApiServerAuthorizedIpRanges).Count -eq 0) {
-        Write-Check WARN 'api server access' 'public and unrestricted; set ApiServerAuthorizedIpRanges (use ["auto"] to allow only this machine)'
+    if (@($config.ApiServerAuthorizedIpRanges).Count -eq 0 -and -not $allowUnrestrictedApiServer) {
+        Write-Check FAIL 'api server access' 'unrestricted access is disabled; set ApiServerAuthorizedIpRanges or explicitly set AllowUnrestrictedApiServer=true'
+    }
+    elseif (@($config.ApiServerAuthorizedIpRanges).Count -eq 0) {
+        Write-Check WARN 'api server access' 'public and unrestricted by explicit opt-in; use only for a disposable lab'
     }
     else {
         Write-Check PASS 'api server access' "restricted to $(ConvertTo-Json -InputObject @($config.ApiServerAuthorizedIpRanges) -Compress)"
@@ -553,8 +570,11 @@ for value in json.loads(sys.argv[1]):
     if ($LASTEXITCODE -ne 0) {
         throw 'ApiServerAuthorizedIpRanges must contain IPv4 CIDR network addresses (for example, ["203.0.113.10/32"]); do not use 0.0.0.0/0.'
     }
+    if ($rangesJson -eq '[]' -and -not $allowUnrestrictedApiServer) {
+        throw 'Unrestricted AKS API access is disabled. Set ApiServerAuthorizedIpRanges, or explicitly set AllowUnrestrictedApiServer=true (or LAB_ALLOW_UNRESTRICTED_API_SERVER=1).'
+    }
     if ($rangesJson -eq '[]') {
-        Write-Warning 'The AKS API server will be public and unrestricted. Set ApiServerAuthorizedIpRanges (["auto"] allows only this machine).'
+        Write-Warning 'Explicitly allowing a public, unrestricted AKS API endpoint for this disposable lab.'
     }
     return $rangesJson
 }
@@ -700,6 +720,7 @@ switch ($Action) {
             KATA_KUBERNETES_VERSION = $preflight.KubernetesVersion
             KATA_VM_SIZE = $config.VmSize
             KATA_API_SERVER_AUTHORIZED_IP_RANGES = $authorizedIpRangesJson
+            KATA_ALLOW_UNRESTRICTED_API_SERVER = $allowUnrestrictedApiServer.ToString().ToLowerInvariant()
             KATA_OWNERSHIP_TOKEN = $script:state.OwnershipToken
         }
         foreach ($key in $parameters.Keys) {

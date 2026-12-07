@@ -10,7 +10,7 @@ bash scripts/bash/lab.sh doctor        (PowerShell: .\scripts\ps1\lab.ps1 -Actio
 +-- FAIL kubernetes ............... choose a region with a stable >= 1.34 (Capacity action) or clear KubernetesVersion
 +-- FAIL vm size / vCPU quota ..... request quota, pick another region or VM size  -> known-issues #13
 +-- WARN preview feature .......... expected before the first deploy; prepare-provision registers it
-+-- WARN api server access ........ set ApiServerAuthorizedIpRanges (["auto"] = this machine only)
++-- FAIL api server access ........ set ApiServerAuthorizedIpRanges (["auto"] = this machine only)
 |
 all PASS, azd up fails?
 +-- "Missing AZURE_SUBSCRIPTION_ID" ............... known-issues #2

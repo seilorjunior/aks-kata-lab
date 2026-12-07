@@ -5,6 +5,7 @@
   "KubernetesVersion": "",
   "VmSize": "Standard_D4ads_v6",
   "ApiServerAuthorizedIpRanges": [],
+  "AllowUnrestrictedApiServer": false,
   "KataPool": "kata",
   "Namespace": "kata-lab"
 }

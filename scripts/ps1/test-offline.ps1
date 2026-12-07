@@ -1,6 +1,7 @@
 #requires -Version 7.2
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$originalUnrestrictedApiOverride = $env:LAB_ALLOW_UNRESTRICTED_API_SERVER
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $entrypoint = Join-Path $root 'scripts\ps1\lab.ps1'
 if (Test-Path (Join-Path $root '.lab\state.json')) {
@@ -239,8 +240,11 @@ $global:kataOffline.FailCommand = ''
 
 # Doctor is read-only: it reports PASS/WARN/FAIL and never registers, creates, or deletes anything.
 $global:kataOffline.Commands.Clear()
+$env:LAB_ALLOW_UNRESTRICTED_API_SERVER = $null
+Expect-Failure { & $entrypoint -Action Doctor 6>&1 | Out-Null } 'Doctor found blocking problems'
+$env:LAB_ALLOW_UNRESTRICTED_API_SERVER = '1'
 $doctorOutput = & $entrypoint -Action Doctor 6>&1 | Out-String
-foreach ($pattern in @('PASS vCPU quota', 'WARN preview feature', 'WARN api server access')) {
+foreach ($pattern in @('PASS vCPU quota', 'WARN preview feature', 'WARN api server access.*explicit opt-in')) {
     if ($doctorOutput -notmatch $pattern) { throw "Doctor output is missing '$pattern'." }
 }
 if ($global:kataOffline.Commands | Where-Object { $_ -match '^(feature|provider) register |^group create |^azd ' }) {
@@ -252,12 +256,14 @@ $global:kataOffline.FreeCores = 100
 $global:kataOffline.CliVersion = '2.79.0'
 Expect-Failure { & $entrypoint -Action Doctor 6>&1 | Out-Null } 'Doctor found blocking problems'
 $global:kataOffline.CliVersion = '2.80.0'
+$env:LAB_ALLOW_UNRESTRICTED_API_SERVER = $null
 
 $temporaryRoot = Join-Path $root ".offline-ps-test-$([guid]::NewGuid())"
 $savedEnvironment = @{}
-foreach ($key in @('AZURE_ENV_NAME', 'AZURE_SUBSCRIPTION_ID', 'AZURE_LOCATION', 'LAB_FAKE_TOOLS', 'LAB_FAKE_PRICES', 'LAB_FAKE_SECURITY_FAIL', 'LAB_ASSUME_YES', 'KATA_RESOURCE_GROUP', 'KATA_CLUSTER_NAME')) {
+foreach ($key in @('AZURE_ENV_NAME', 'AZURE_SUBSCRIPTION_ID', 'AZURE_LOCATION', 'LAB_FAKE_TOOLS', 'LAB_FAKE_PRICES', 'LAB_FAKE_SECURITY_FAIL', 'LAB_ASSUME_YES', 'LAB_ALLOW_UNRESTRICTED_API_SERVER', 'KATA_RESOURCE_GROUP', 'KATA_CLUSTER_NAME')) {
     $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
 }
+$savedEnvironment['LAB_ALLOW_UNRESTRICTED_API_SERVER'] = $originalUnrestrictedApiOverride
 try {
     New-Item -ItemType Directory -Path $temporaryRoot | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $temporaryRoot 'scripts\ps1') -Force | Out-Null
@@ -324,6 +330,9 @@ try {
     }
     $testConfig.ApiServerAuthorizedIpRanges = @()
     $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
+    Expect-Failure { & $lab -Action PrepareProvision -Confirm:$false } 'Unrestricted AKS API access is disabled'
+    $testConfig.AllowUnrestrictedApiServer = $true
+    $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
     $global:kataOffline.Commands.Clear()
     $env:AZURE_SUBSCRIPTION_ID = $null
     $env:AZURE_LOCATION = $null
@@ -341,6 +350,11 @@ try {
         $_ -like 'azd * env set KATA_API_SERVER_AUTHORIZED_IP_RANGES *' -and $_.Contains(' [] ')
     })) {
         throw 'An empty API server allowlist was not passed to azd.'
+    }
+    if (-not ($global:kataOffline.Commands | Where-Object {
+        $_ -like 'azd * env set KATA_ALLOW_UNRESTRICTED_API_SERVER *' -and $_.Contains(' true ')
+    })) {
+        throw 'The explicit unrestricted API opt-in was not passed to azd.'
     }
     & $lab -Action FinalizeCleanup
     $testConfig.ApiServerAuthorizedIpRanges = @('auto')
@@ -386,7 +400,7 @@ try {
         throw 'Preprovision did not use the selected azd context.'
     }
     $sets = @($global:kataOffline.Commands | Where-Object { $_ -like 'azd * env set *' })
-    if ($sets.Count -ne 6) { throw 'Preprovision must populate all six Bicep-specific environment parameters.' }
+    if ($sets.Count -ne 7) { throw 'Preprovision must populate all seven Bicep-specific environment parameters.' }
     $registration = @($global:kataOffline.Commands | Where-Object { $_ -match '^feature register ' })
     if ($registration.Count -ne 1) { throw 'Preview registration was not requested.' }
     if ($global:kataOffline.Commands | Where-Object { $_ -match '^(aks create|aks nodepool add|group create)' }) {
@@ -469,6 +483,14 @@ try {
     $recorded = Get-Content $statePath -Raw | ConvertFrom-Json
     $recorded.TemplateRequested = $false
     $recorded | ConvertTo-Json | Set-Content $statePath
+    $global:kataOffline.Commands.Clear()
+    & $lab -Action InitializeTemplate -WhatIf
+    if ($global:kataOffline.Commands | Where-Object { $_ -match ' apply -f .*template-init\.yaml$' }) {
+        throw 'InitializeTemplate WhatIf applied the privileged DaemonSet.'
+    }
+    if ((Get-Content $statePath -Raw | ConvertFrom-Json).TemplateRequested) {
+        throw 'InitializeTemplate WhatIf changed the cold-baseline state.'
+    }
     $benchmarkOutput = & $lab -Action Benchmark -Iterations 3 -Yes 6>&1 | Out-String
     if ($benchmarkOutput -notmatch 'Mode auto selected: cold') { throw 'Auto mode must choose cold before the template exists.' }
     $smokeOutput = & $lab -Action Smoke -IncludeTemplate -Iterations 3 -Yes 6>&1 | Out-String

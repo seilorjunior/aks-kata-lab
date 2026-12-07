@@ -394,7 +394,8 @@ and judgment paths only. It is not a real-model evaluation.
 [infra/aks.bicep](../infra/aks.bicep) can create a monthly budget with notifications at 80% actual and 100% forecast spend.
 Set both before provisioning: `azd env set KATA_BUDGET_AMOUNT 50` and `azd env set KATA_BUDGET_EMAIL you@example.com`
 (keep the address out of the repo). Unset values become empty strings and the budget is skipped. The template compiles,
-but the budget resource has **not been deployed** in the reference run.
+but the budget resource has **not been deployed** in the reference run. A negative amount or a positive amount without
+an email now fails Bicep validation instead of silently omitting the budget.
 Notifications are not a hard spending cap and do not stop or delete resources.
 
 ## Unattended runs

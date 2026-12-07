@@ -30,7 +30,7 @@ concurrency:
 jobs:
   live:
     if: ${{ vars.AZURE_CLIENT_ID != '' && (github.event_name != 'schedule' || vars.LIVE_E2E_SCHEDULED == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     # Protect this environment with required reviewers so a run cannot start without a human approving the cost.
     environment: live-azure
@@ -44,8 +44,20 @@ jobs:
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       LAB_ASSUME_YES: '1'
+      LAB_ALLOW_UNRESTRICTED_API_SERVER: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned Azure CLI
+        run: python -m pip install --disable-pip-version-check azure-cli==2.80.0
+
+      - uses: anthony-c-martin/setup-bicep@faf8170f496c10a2ea75977d2e77024131331404 # v1
+        with:
+          version: 0.45.6
 
       - uses: Azure/setup-azd@413f112a14d9b57e38ed09d704c451124cd4ff08 # v2
 
@@ -63,7 +75,10 @@ jobs:
 
       - name: Show tool versions
         run: |
-          az version --query '"azure-cli"' -o tsv
+          cli_version="$(az version --query '"azure-cli"' -o tsv)"
+          [[ "$cli_version" == 2.80.0 ]] || { echo "Expected Azure CLI 2.80.0, got $cli_version" >&2; exit 1; }
+          printf 'Azure CLI %s\n' "$cli_version"
+          bicep --version
           azd version
           kubectl version --client
           jq --version

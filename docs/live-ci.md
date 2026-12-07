@@ -31,7 +31,7 @@ bills like a manual one and still waits for `live-azure` approval. A read-only `
 
 - Creates the azd environment `kata-ci-<run id>-<attempt>` and provisions unique resource names
   `rg-kata-ci-<run id>-<attempt>` and `aks-kata-ci-<run id>-<attempt>`. The azd hooks approve through `LAB_ASSUME_YES=1`.
-- The API server allowlist comes from `lab.config.json`. Leave `ApiServerAuthorizedIpRanges` empty for the GitHub-hosted runner unless its egress IP is explicitly allowed; hosted-runner egress ranges can change.
+- GitHub-hosted runner egress IPs are not stable. This workflow explicitly sets `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` for its disposable, approval-gated cluster; use a fixed runner and allowlist instead if you need to avoid an unrestricted public API endpoint.
 - Runs `bash scripts/bash/lab.sh smoke` (optionally `--include-template`) and builds the dashboard.
 - Uploads `results/` as an artifact. It does **not** upload `.lab/` (kubeconfig, ownership token) or `.azure/`.
 - Always attempts teardown with `azd down --force --purge`. The [cleanup helper](../demo/cleanup.py) then confirms
@@ -49,7 +49,7 @@ recorded state. Neither shell overwrites [lab.config.json](../lab.config.json).
 
 ## Known risks
 
-- The runner's Azure CLI may be older than the lab's minimum (2.80.0); the preflight then stops with a clear message.
+- The workflow installs Azure CLI 2.80.0, Bicep CLI 0.45.6, and Python 3.12 explicitly; the lab's version preflight still verifies the CLI.
 - Quota, region, or Kata image availability can fail provisioning; the teardown still runs.
 - If both `azd down` and the safety net fail, resources keep billing. Set the optional budget alert
   (see [experiments.md](experiments.md#budget-alert-optional)) and check the subscription after a failed run.

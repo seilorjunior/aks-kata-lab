@@ -17,7 +17,7 @@ The commands below are about 10 minutes of your attention. `azd up` itself takes
 
 On Windows, `python3` may be the Microsoft Store stub that does not run; use `python` (see [known-issues.md](known-issues.md)). Do not mix Windows and WSL tools or kubeconfigs.
 
-The AKS API endpoint is public. Before provisioning, optionally set `ApiServerAuthorizedIpRanges` in [lab.config.json](../lab.config.json) to your public IPv4 CIDR, for example `["203.0.113.10/32"]`; the default empty list leaves it unrestricted.
+The AKS API endpoint is public. Before provisioning, set `ApiServerAuthorizedIpRanges` in [lab.config.json](../lab.config.json) to your public IPv4 CIDR, for example `["203.0.113.10/32"]`. An empty list is rejected unless you explicitly set `AllowUnrestrictedApiServer` to `true`; use unrestricted access only for a disposable lab.
 
 ## 2. Sign in
 

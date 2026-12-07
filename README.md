@@ -31,13 +31,13 @@ You can [run all five tools locally without Azure](docs/walkthrough.md#run-the-s
 - One Azure Linux system node and one dedicated, tainted Kata node; both default to `Standard_D4ads_v6` (8 regional/family vCPUs total).
 - Normal comparison pods use the host kernel; Kata sessions use microVMs with private memory-backed workspaces. Namespace policy denies sandbox ingress/egress.
 - Workloads run non-root with read-only roots and no service-account tokens. The optional template initializer is a **privileged host-root DaemonSet**.
-- The API endpoint is public; `ApiServerAuthorizedIpRanges` in `lab.config.json` optionally restricts it to IPv4 CIDRs (empty by default). Kubeconfig contains sensitive credentials. One node per pool is not HA, and Kata alone does not supply authorization or approval controls.
+- The API endpoint is public but provisioning requires an IPv4 allowlist unless you explicitly set `AllowUnrestrictedApiServer` to `true` (or `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` for a one-off run). Kubeconfig contains sensitive credentials. One node per pool is not HA, and Kata alone does not supply authorization or approval controls.
 
 [Full architecture and tradeoffs](docs/walkthrough.md#architecture-and-decisions). Do not use sensitive data or commit `.azure/` or `.lab/`.
 
 ## Prerequisites
 
-- Azure CLI **2.80.0+**, [azd](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd), and `kubectl` within one minor version of the server.
+- Azure CLI **2.80.0+**, Bicep CLI **0.45.6+** (the repo enables experimental Bicep assertions for fail-fast input checks), [azd](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd), and `kubectl` within one minor version of the server. Update Bicep with `az bicep upgrade`.
 - Windows: PowerShell 7.2+ and Python 3.10+. Linux/macOS/WSL: Bash 3.2+, `jq` 1.6+, Python 3.10+.
 - Subscription permissions to register preview/providers, create AKS/identities, and delete the dedicated group; regional/family quota for both nodes.
 - Kubernetes **1.34+**, registered `KataVMIsolationV2Preview` **before** creating a new Azure Linux Kata pool, node image **202611.13.0+**, and a nested-virtualization-capable AMD64 Gen2 size. No Arm64, FIPS, Trusted Launch or NAP.
@@ -46,7 +46,7 @@ Requirements were checked on **2026-12-04**. Recheck [official setup](https://le
 
 ## Quick start (creates billable resources)
 
-Run from the repository root. First edit [lab.config.json](lab.config.json) for unused resource-group/cluster names and your VM size; keep namespace/pool names unless updating manifests. To restrict the public AKS API, set `ApiServerAuthorizedIpRanges` to your public IPv4 CIDR(s), such as `["203.0.113.10/32"]`; an empty list leaves it unrestricted, and `["auto"]` allows only this machine's detected public IPv4 (needs internet; the address is requested from `api.ipify.org`). Use one azd environment per workspace. **For an existing environment, select it instead of creating another.**
+Run from the repository root. First edit [lab.config.json](lab.config.json) for unused resource-group/cluster names and your VM size; keep namespace/pool names unless updating manifests. Set `ApiServerAuthorizedIpRanges` to your public IPv4 CIDR(s), such as `["203.0.113.10/32"]`; `["auto"]` allows only this machine's detected public IPv4 (needs internet; the address is requested from `api.ipify.org`). The default empty list is rejected unless you explicitly set `AllowUnrestrictedApiServer` to `true`; for a one-off run, `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` is an explicit opt-in. Use one azd environment per workspace. **For an existing environment, select it instead of creating another.**
 
 PowerShell:
 
