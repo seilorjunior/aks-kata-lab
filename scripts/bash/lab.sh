@@ -18,6 +18,7 @@ include_template=false
 parallel=0
 regions=''
 repeats=1
+cold_image=false
 provider=stub
 recovery=safe
 # LAB_ASSUME_YES=1 approves every prompt for unattended CI; never set it on a machine you use for anything else.
@@ -37,6 +38,7 @@ Options: --scenario all|invoice-reconciliation|incident-triage|sales-analysis|
          --mode auto|cold|template  --iterations 3..100 (default 30)
          --parallel N (concurrency, memory) --repeats 1..5 (cold-repeat)
          --regions a,b,c (capacity) --provider stub|openai (agent-loop)
+         --cold-image (paired-benchmark: evict the workload image from the node before every sample)
          --recovery safe|node (failure-recovery; node creates and reimages a temporary pool)
          --check (run-scenarios/run-demo: compare results with demo/expected.json)
          --include-template (smoke: also run the privileged template step)
@@ -61,6 +63,7 @@ while [[ $# -gt 0 ]]; do
                 --recovery) recovery="$2" ;;
             esac
             shift 2 ;;
+        --cold-image) cold_image=true; shift ;;
         --yes) yes=true; shift ;;
         --dry-run) dry_run=true; shift ;;
         --check) check=true; shift ;;
@@ -706,7 +709,10 @@ print(f"Benchmark result: mode={sys.argv[2]} samples={len(api)} median={statisti
         assert_ownership
         approve "Create $repeats fresh billable pools, initialize a privileged template on each, measure both modes and delete each pool?"
         remove_sessions
-        run_experiment paired-benchmark --repeats "$repeats" --iterations "$iterations" ;;
+        extra=()
+        [[ "$cold_image" != true ]] || extra=(--cold-image)
+        run_experiment paired-benchmark --repeats "$repeats" --iterations "$iterations" \
+            ${extra[@]+"${extra[@]}"} ;;
     failure-recovery)
         assert_runtime
         assert_ownership

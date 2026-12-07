@@ -16,6 +16,7 @@ param(
     [string] $Scenario = 'all',
     [switch] $Check,
     [switch] $IncludeTemplate,
+    [switch] $ColdImage,
     [switch] $Yes,
     [string] $Filter = '',
     [ValidateRange(0, 50)]
@@ -927,7 +928,9 @@ switch ($Action) {
         if (-not $PSCmdlet.ShouldProcess($config.ClusterName,
             "Create $Repeats fresh billable pools, initialize a privileged template on each, measure both modes and delete each pool")) { break }
         Remove-Sessions
-        Invoke-Experiment 'paired-benchmark' @('--repeats', "$Repeats", '--iterations', "$Iterations") $node
+        $pairedArgs = @('--repeats', "$Repeats", '--iterations', "$Iterations")
+        if ($ColdImage) { $pairedArgs += '--cold-image' }
+        Invoke-Experiment 'paired-benchmark' $pairedArgs $node
     }
     'FailureRecovery' {
         $node = Assert-Runtime

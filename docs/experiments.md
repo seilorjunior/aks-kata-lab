@@ -153,6 +153,19 @@ effects, Kubernetes timestamp resolution and host/probe overhead remain limitati
 indicative evidence under this design, not a universal performance claim. Use at least three pairs and 30 samples per
 mode and retain raw CSVs.
 
+### Phase breakdown and cold-image arm
+
+Each paired CSV row also carries `SchedulingSeconds`, `ImagePullSeconds`, `SandboxStartSeconds`,
+`ContainerToReadySeconds` and `ImageCache` (`warm` or `cold`), derived from pod conditions, container start time and the
+`Pulling`/`Pulled` events (pull time is parsed from the kubelet message when present; 0 means the image was cached).
+`SandboxStartSeconds` is scheduling-to-container-running minus pull; it still **includes guest VM boot** plus runtime
+and container setup, which Kubernetes does not report separately. The JSON report adds per-mode `phases` statistics.
+
+By default samples are image-cache-warm. Pass `--cold-image` (`-ColdImage` in PowerShell) to evict the workload image
+from the node with a short-lived privileged `kube-system` pod (`crictl rmi` via `nsenter`) before every sample, so each
+pod pays a full pull. Do not compare warm and cold-image CSVs as if they were one series. This arm is offline-validated
+only; the eviction command has not been run on a live node.
+
 ## Failure recovery
 
 ```powershell
