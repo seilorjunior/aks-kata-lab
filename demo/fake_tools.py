@@ -27,7 +27,7 @@ def template_pod(name, runtime):
         "nodeSelector": {"kubernetes.azure.com/agentpool": "kata"},
         "tolerations": [{"key": "kata-lab", "operator": "Equal", "value": "true", "effect": "NoSchedule"}],
         "securityContext": {"runAsNonRoot": True, "runAsUser": 10000},
-        "containers": [{"name": "session", "image": "python:3.13-slim",
+        "containers": [{"name": "session", "image": "python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e",
                         "command": ["python", "-u", "-c", "import time; time.sleep(86400)"],
                         "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True},
                         "resources": {"requests": {"cpu": "1", "memory": "2Gi"}, "limits": {"cpu": "2", "memory": "2Gi"}}}]}
@@ -53,6 +53,7 @@ class FakeRunner:
         self.fail_pool_add, self.fail_pool_delete = fail_pool_add, fail_pool_delete
         self.memory_reason = memory_reason
         self.boundary_fault = boundary_fault
+        self.cached_images = set()
 
     # ------------------------------------------------------------ dispatch
     def run(self, cmd, input_text=None, check=True, timeout=None):
@@ -93,7 +94,13 @@ class FakeRunner:
                 self.daemonsets[pod["metadata"]["name"]] = pod
                 return Result("created")
             self.clock += 1
-            self.pods[pod["metadata"]["name"]] = {"pod": pod, "created": self.clock, "files": {}}
+            image = pod["spec"]["containers"][0]["image"]
+            annotations = pod["metadata"].get("annotations", {})
+            if annotations.get("kata-lab/cache-evict") == "true":
+                self.cached_images.discard(annotations["kata-lab/workload-image"])
+            self.pods[pod["metadata"]["name"]] = {"pod": pod, "created": self.clock, "files": {},
+                                                 "image_cached": image in self.cached_images}
+            self.cached_images.add(image)
             return Result("created")
         if verb in ("apply",):
             return Result("configured")
@@ -114,6 +121,12 @@ class FakeRunner:
         if verb == "rollout":
             return Result("rolled out")
         if verb == "logs":
+            record = self.pods.get(argv[1])
+            if record and "kata-lab/workload-image" in record["pod"]["metadata"].get("annotations", {}):
+                return Result("STUDY_CACHE_JSON\n" + json.dumps({"images": [
+                    {"repoTags": [], "repoDigests": [image]} for image in self.cached_images]}))
+            if argv[1].startswith("study-"):
+                return Result('STUDY_APP {"init_seconds": 0.001}\n')
             return Result("bounded fake memory allocation\n")
         if verb == "get":
             return self._get(argv[1:], namespace)
@@ -130,6 +143,10 @@ class FakeRunner:
         index = [n for n, r in self.pods.items() if r["pod"]["metadata"].get("labels", {}).get("lab-experiment") == "concurrency"]
         scheduled = True
         if pod["metadata"].get("labels", {}).get("lab-experiment") == "concurrency":
+            scheduled = index.index(name) < self.capacity
+        batch = pod["metadata"].get("labels", {}).get("study-batch")
+        if batch:
+            index = [n for n, r in self.pods.items() if r["pod"]["metadata"].get("labels", {}).get("study-batch") == batch]
             scheduled = index.index(name) < self.capacity
         address = f"10.244.1.{record['created'] + 10}" if name.startswith("boundary-") else "10.244.1.5"
         item = {"metadata": dict(pod["metadata"], creationTimestamp=iso(record["created"]), uid=f"pod-{record['created']}"), "spec": pod["spec"],
@@ -154,15 +171,12 @@ class FakeRunner:
         if kind == "events":
             name = argv[argv.index("--field-selector") + 1].split("=", 1)[1]
             record = self.pods.get(name)
-            if record is None or not record["pod"]["metadata"]["name"].startswith("pair-"):
+            if record is None or not record["pod"]["metadata"]["name"].startswith(("pair-", "study-", "warmup-")):
                 return Result(json.dumps({"items": []}))
-            if getattr(self, "cached_images", None) is None:
-                self.cached_images = set()
             image = record["pod"]["spec"]["containers"][0]["image"]
-            if image in self.cached_images:
+            if record["image_cached"]:
                 return Result(json.dumps({"items": [
                     {"reason": "Pulled", "message": f'Container image "{image}" already present on machine'}]}))
-            self.cached_images.add(image)
             return Result(json.dumps({"items": [
                 {"reason": "Pulling", "lastTimestamp": iso(record["created"] + 0.2)},
                 {"reason": "Pulled", "lastTimestamp": iso(record["created"] + 0.6),
@@ -258,6 +272,8 @@ class FakeRunner:
                 return Result(json.dumps({"connected": connected, "detail": "connected" if connected else "TimeoutError"}))
             if "APPLICATION_READY" in code:
                 return Result("APPLICATION_READY\n")
+            if "'http_seconds'" in code:
+                return Result('{"http_seconds": 0.0}\n')
             if "print('ALIVE')" in code:
                 return Result("ALIVE\n")
             if "recovery-marker" in code:
@@ -303,6 +319,7 @@ class FakeRunner:
             return Result("", "", 0) if "katacold" in self.pools else Result("", "ResourceNotFound", 3)
         if words.startswith("aks nodepool add"):
             self.pools.add(pool)
+            self.cached_images.clear()
             self.node_generation += 1
             self.pool_tags[pool] = dict([argv[argv.index("--tags") + 1].split("=", 1)])
             if self.fail_pool_add:

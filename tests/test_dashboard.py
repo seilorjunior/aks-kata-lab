@@ -105,6 +105,7 @@ class DashboardTests(unittest.TestCase):
                     ["memory", "--parallel", "2", "--settle", "0", "--sample-interval", "0"],
                     ["cold-repeat", "--iterations", "3", "--repeats", "2"],
                     ["paired-benchmark", "--iterations", "3", "--repeats", "3"], ["failure-recovery"],
+                    ["performance-study", "--iterations", "3", "--repeats", "1"],
                     ["capacity", "--regions", "eastus2,nowhere"], ["agent-loop"]]
             for run in runs:
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -120,6 +121,8 @@ class DashboardTests(unittest.TestCase):
                          "Paired application-ready benchmarks", "Workload image-cache arm: warm",
                          "Startup phase medians", "ImagePullSeconds", "SandboxStartSeconds",
                          "ContainerToReadySeconds", "guest boot alone", "0.0 (n=3)",
+                         "Randomized startup performance study", "Probe overhead calibration",
+                         "unverified cache batches", "Guest boot: unmeasured",
                          "Failure recovery", "Correctness", "Model refusal"):
             self.assertIn(expected, page)
         self.assertNotIn("Experiments not run yet", page)
