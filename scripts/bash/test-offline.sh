@@ -15,6 +15,7 @@ cp -- "$root/demo/scenarios.py" "$root/demo/fixtures.json" "$root/demo/coding-ta
 cp -- "$root/demo/recovery.py" "$root/demo/isolation.py" "$root/demo/performance.py" "$temporary_root/demo/"
 # The Python experiments run against a built-in fake kubectl/az (demo/fake_tools.py), never a real cluster.
 export LAB_FAKE_TOOLS=1 LAB_FAKE_PRICES=1 LAB_FAKE_SECURITY_FAIL=workspace-size-bounded
+unset LAB_ALLOW_UNRESTRICTED_API_SERVER
 export KATA_TEST_ROOT="$temporary_root"
 export KATA_TEST_LOG="$temporary_root/commands.log"
 export KATA_TEST_OWNER=owned
@@ -140,6 +141,8 @@ kubectl() {
 }
 export -f az azd kubectl
 lab="$temporary_root/scripts/bash/lab.sh"
+jq '.AllowUnrestrictedApiServer=true' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
+mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
 expect_failure() {
     local expected="$1"
     shift
@@ -181,11 +184,14 @@ if grep -q '^az feature register ' "$KATA_TEST_LOG"; then
     echo 'Inaccessible subscription registered a feature.' >&2; exit 1
 fi
 # doctor is read-only: it reports PASS/WARN/FAIL and never registers, creates, or deletes anything.
+jq '.AllowUnrestrictedApiServer=false' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
+mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
 : > "$KATA_TEST_LOG"
-doctor_out="$(KATA_TEST_FEATURE=NotRegistered bash "$lab" doctor)"
+expect_failure 'Doctor found blocking problems' bash "$lab" doctor
+doctor_out="$(LAB_ALLOW_UNRESTRICTED_API_SERVER=1 KATA_TEST_FEATURE=NotRegistered bash "$lab" doctor)"
 grep -q '^PASS vCPU quota' <<< "$doctor_out"
 grep -q '^WARN preview feature' <<< "$doctor_out"
-grep -q '^WARN api server access' <<< "$doctor_out"
+grep -q '^WARN api server access.*explicit opt-in' <<< "$doctor_out"
 if grep -Eq '^az (feature register|provider register|group create)|^azd ' "$KATA_TEST_LOG"; then
     echo 'Doctor changed something.' >&2; exit 1
 fi
@@ -198,12 +204,16 @@ expect_failure 'do not use 0.0.0.0/0' bash "$lab" prepare-provision --yes
 [[ ! -s "$KATA_TEST_LOG" && ! -f "$temporary_root/.lab/state.json" ]]
 jq '.ApiServerAuthorizedIpRanges=[]' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
 mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
+expect_failure 'Unrestricted AKS API access is disabled' bash "$lab" prepare-provision --yes
+jq '.AllowUnrestrictedApiServer=true' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
+mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
 : > "$KATA_TEST_LOG"
 bash "$lab" prepare-provision --yes
 jq -e '.Subscription == "offline-subscription" and .Location == "eastus2"' "$temporary_root/.lab/state.json" >/dev/null
 grep -q ' env set AZURE_SUBSCRIPTION_ID offline-subscription ' "$KATA_TEST_LOG"
 grep -q ' env set AZURE_LOCATION eastus2 ' "$KATA_TEST_LOG"
 grep -Fq 'env set KATA_API_SERVER_AUTHORIZED_IP_RANGES []' "$KATA_TEST_LOG"
+grep -Fq 'env set KATA_ALLOW_UNRESTRICTED_API_SERVER true' "$KATA_TEST_LOG"
 export AZURE_SUBSCRIPTION_ID=offline-subscription
 export AZURE_LOCATION=eastus2
 bash "$lab" finalize-cleanup
@@ -237,7 +247,7 @@ bash "$lab" finalize-cleanup
 : > "$KATA_TEST_LOG"
 bash "$lab" prepare-provision --yes
 jq -e '.Location == "westus3" and .AzdEnvironment == "offline-env"' "$temporary_root/.lab/state.json" >/dev/null
-[[ "$(grep -c ' env set KATA_' "$KATA_TEST_LOG")" == 6 ]]
+[[ "$(grep -c ' env set KATA_' "$KATA_TEST_LOG")" == 7 ]]
 if grep -Eq '^az (aks create|aks nodepool add|group create)' "$KATA_TEST_LOG"; then
     echo 'Infrastructure was provisioned outside azd.' >&2; exit 1
 fi
@@ -283,6 +293,12 @@ bash "$lab" verify --yes
 bash "$lab" run-demo --yes
 jq -e '.before_exit_code == 1 and .after_exit_code == 0 and .tests == 2' "$temporary_root/results/coding-task.json" >/dev/null
 bash "$lab" benchmark --mode cold --iterations 3 --yes
+: > "$KATA_TEST_LOG"
+expect_failure 'Operation not approved' bash "$lab" initialize-template <<< 'n'
+if grep -q 'apply.*template-init.yaml' "$KATA_TEST_LOG" ||
+   jq -e '.TemplateRequested == true' "$temporary_root/.lab/state.json" >/dev/null; then
+    echo 'Declining the privileged template step changed host or lab state.' >&2; exit 1
+fi
 bash "$lab" initialize-template --yes
 expect_failure 'use --mode template' bash "$lab" benchmark --mode cold --yes
 bash "$lab" benchmark --mode template --iterations 3 --yes

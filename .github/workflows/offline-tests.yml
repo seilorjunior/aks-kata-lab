@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,18 +27,22 @@ jobs:
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |
-          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force
           $findings = Invoke-ScriptAnalyzer -Path scripts/ps1 -Recurse -Severity Error
           $findings | Format-Table -AutoSize
           if ($findings) { exit 1 }
-      - name: Bicep compiles
+      - name: Set up pinned Bicep CLI
+        uses: anthony-c-martin/setup-bicep@faf8170f496c10a2ea75977d2e77024131331404 # v1
+        with:
+          version: 0.45.6
+      - name: Build Bicep
         shell: pwsh
         run: |
-          az bicep build --file infra/main.bicep --stdout | Out-Null
+          bicep build infra/main.bicep --stdout | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +56,7 @@ jobs:
         run: bash scripts/bash/test-offline.sh
 
   static-analysis:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,7 +64,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: ShellCheck
+      - name: Set up pinned ShellCheck
+        uses: koki-develop/setup-shellcheck@85374637e5ec692980a3bdfbee58f14ed984a740 # v1.0.2
+        with:
+          version: v0.10.0
+      - name: Run ShellCheck
         run: shellcheck -S warning scripts/bash/*.sh
       - name: Python compiles
         run: python3 -B -m compileall -q demo tests

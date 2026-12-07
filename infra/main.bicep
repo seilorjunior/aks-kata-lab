@@ -7,9 +7,10 @@ param clusterName string
 param kubernetesVersion string
 param vmSize string
 param apiServerAuthorizedIpRangesJson string = '[]'
+param allowUnrestrictedApiServer bool = false
 @minLength(1)
 param ownershipToken string
-@description('Optional monthly budget (number as text). Empty disables the budget alert.')
+@description('Optional nonnegative monthly budget (number as text). Positive amounts require a contact email; empty or 0 disables the alert.')
 param budgetAmount string = ''
 @description('Email for budget alerts. Set with azd env set KATA_BUDGET_EMAIL; never commit it.')
 param budgetContactEmail string = ''
@@ -21,6 +22,11 @@ var tags = {
   kataLabOwner: ownershipToken
 }
 var apiServerAuthorizedIpRanges = json(apiServerAuthorizedIpRangesJson)
+var budgetLimit = empty(budgetAmount) ? 0 : int(budgetAmount)
+
+assert apiServerAccessConfigured = length(apiServerAuthorizedIpRanges) > 0 || allowUnrestrictedApiServer
+assert budgetAmountNonnegative = budgetLimit >= 0
+assert budgetEmailRequired = budgetLimit == 0 || !empty(budgetContactEmail)
 
 resource resourceGroup 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: resourceGroupName

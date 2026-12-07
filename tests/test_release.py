@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -113,6 +114,7 @@ class ReleaseTests(unittest.TestCase):
     def test_workflow_requires_all_offline_gates_before_draft_and_uses_only_pinned_actions(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         offline = (ROOT / ".github/workflows/offline-tests.yml").read_text()
+        live = (ROOT / ".github/workflows/live-e2e.yml").read_text()
         self.assertIn("uses: ./.github/workflows/offline-tests.yml", workflow)
         self.assertIn("  workflow_dispatch:", offline)
         self.assertIn("needs: [validate-tag, offline]", workflow)
@@ -125,9 +127,19 @@ class ReleaseTests(unittest.TestCase):
         for action in ("checkout", "setup-python"):
             self.assertRegex(workflow, rf"uses: actions/{action}@[0-9a-f]{{40}}")
             self.assertRegex(offline, rf"uses: actions/{action}@[0-9a-f]{{40}}")
+        for action in ("anthony-c-martin/setup-bicep", "koki-develop/setup-shellcheck"):
+            self.assertRegex(offline, rf"uses: {re.escape(action)}@[0-9a-f]{{40}}")
+        self.assertIn("azure-cli==2.80.0", live)
+        self.assertIn('[[ "$cli_version" == 2.80.0 ]]', live)
+        self.assertIn("version: 0.45.6", live)
         for gate in ("test_*.py", "scripts/ps1/test-offline.ps1", "scripts/bash/test-offline.sh",
-                     "az bicep build --file infra/main.bicep", "$LASTEXITCODE"):
+                     "bicep build infra/main.bicep", "$LASTEXITCODE", "PSScriptAnalyzer -RequiredVersion 1.24.0",
+                     "version: 0.45.6", "version: v0.10.0"):
             self.assertIn(gate, offline)
+        main_bicep = (ROOT / "infra/main.bicep").read_text()
+        self.assertIn("assert apiServerAccessConfigured", main_bicep)
+        self.assertIn("assert budgetEmailRequired", main_bicep)
+        self.assertIn('"assertions": true', (ROOT / "bicepconfig.json").read_text())
         dependabot = (ROOT / ".github/dependabot.yml").read_text()
         self.assertIn("package-ecosystem: docker", dependabot)
         self.assertIn("directory: /manifests", dependabot)
