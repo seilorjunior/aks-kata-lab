@@ -65,9 +65,10 @@ azd provision
 The account and deployment names are emitted as `AZURE_FOUNDRY_ACCOUNT_NAME`,
 `AZURE_FOUNDRY_PROJECT_NAME`, `AZURE_FOUNDRY_DEPLOYMENT_NAME`, and `AZURE_FOUNDRY_MODEL_NAME` outputs. No key is
 output or saved by Bicep. The Bicep guardrails currently permit only `GlobalStandard` and capacities from 1 to 10.
-Before provisioning, confirm that the selected model/version is offered in the region and that the subscription has
-quota. ARM validation and these template guardrails cannot reserve or prove model quota; Azure may still reject an
-unavailable deployment. The lab budget alert is a notification, not a spending cap. After
+When Foundry is enabled, the Bash and PowerShell provisioning hooks make a read-only model-capacity query before
+provisioning and fail early if the selected model/version/SKU has less available capacity than requested. This is a
+point-in-time preflight only: capacity can change before deployment, and it does not reserve quota or guarantee that
+Azure will accept the deployment. The lab budget alert is a notification, not a spending cap. After
 provisioning, copy the endpoint URL and API key from the Azure AI Foundry resource/deployment's endpoint details and
 set the runtime `LAB_FOUNDRY_*` variables below. Set `LAB_FOUNDRY_MODEL` to the deployment name output. For other
 models, check model availability, version, quota, and deployment SKU in the selected region; Bicep validation does not

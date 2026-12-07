@@ -170,6 +170,14 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("Microsoft.CognitiveServices/accounts/projects@2025-06-01", foundry_bicep)
         self.assertIn("Microsoft.CognitiveServices/accounts/deployments@2024-10-01", foundry_bicep)
         self.assertNotIn("listKeys(", foundry_bicep)
+        bash_provision = (ROOT / "scripts/bash/lab.sh").read_text()
+        powershell_provision = (ROOT / "scripts/ps1/lab.ps1").read_text()
+        self.assertIn("demo/foundry_preflight.py", bash_provision)
+        self.assertIn("demo/foundry_preflight.py", powershell_provision)
+        self.assertLess(bash_provision.index("demo/foundry_preflight.py"),
+                        bash_provision.index("approve 'Register subscription preview/provider"))
+        self.assertLess(powershell_provision.index("demo/foundry_preflight.py"),
+                        powershell_provision.index("$PSCmdlet.ShouldProcess($config.ResourceGroup"))
         self.assertIn('"assertions": true', (ROOT / "bicepconfig.json").read_text())
         dependabot = (ROOT / ".github/dependabot.yml").read_text()
         self.assertIn("package-ecosystem: docker", dependabot)
