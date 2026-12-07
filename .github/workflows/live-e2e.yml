@@ -30,7 +30,9 @@ concurrency:
 jobs:
   live:
     if: ${{ vars.AZURE_CLIENT_ID != '' && (github.event_name != 'schedule' || vars.LIVE_E2E_SCHEDULED == 'true') }}
-    runs-on: ubuntu-24.04
+    runs-on:
+      group: live-e2e-fixed-egress
+      labels: kata-live-egress
     timeout-minutes: 120
     # Protect this environment with required reviewers so a run cannot start without a human approving the cost.
     environment: live-azure
@@ -44,9 +46,27 @@ jobs:
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       LAB_ASSUME_YES: '1'
-      LAB_ALLOW_UNRESTRICTED_API_SERVER: '1'
+      LIVE_E2E_API_SERVER_AUTHORIZED_IP_RANGES: ${{ vars.LIVE_E2E_API_SERVER_AUTHORIZED_IP_RANGES }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Configure fail-closed API server access
+        shell: bash
+        run: |
+          if [[ -z "$LIVE_E2E_API_SERVER_AUTHORIZED_IP_RANGES" ]]; then
+            echo "Set LIVE_E2E_API_SERVER_AUTHORIZED_IP_RANGES to a JSON array of CIDRs." >&2
+            exit 1
+          fi
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' \
+            <<<"$LIVE_E2E_API_SERVER_AUTHORIZED_IP_RANGES" >/dev/null || {
+              echo "LIVE_E2E_API_SERVER_AUTHORIZED_IP_RANGES must be a non-empty JSON string array." >&2
+              exit 1
+            }
+          config_tmp="$(mktemp lab.config.json.XXXXXX)"
+          jq --argjson ranges "$LIVE_E2E_API_SERVER_AUTHORIZED_IP_RANGES" \
+            '.ApiServerAuthorizedIpRanges = $ranges | .AllowUnrestrictedApiServer = false' \
+            lab.config.json >"$config_tmp"
+          mv "$config_tmp" lab.config.json
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -84,10 +104,48 @@ jobs:
           jq --version
           python3 --version
 
+      - name: Validate Bicep assertions against Azure (no resources deployed)
+        run: |
+          bicep build infra/main.bicep --outfile "$RUNNER_TEMP/main.json"
+          common_parameters=(
+            "environmentName=kata-assert-validation"
+            "location=$AZURE_LOCATION"
+            "resourceGroupName=rg-kata-assert-validation"
+            "clusterName=aks-kata-assert-validation"
+            "kubernetesVersion=1.31.0"
+            "vmSize=Standard_D4ads_v6"
+            "ownershipToken=assert-validation"
+          )
+          expect_assert_failure() {
+            local assertion="$1"
+            shift
+            local output
+            if output="$(az deployment sub validate --only-show-errors \
+              --location "$AZURE_LOCATION" --template-file "$RUNNER_TEMP/main.json" \
+              --parameters "${common_parameters[@]}" "$@" 2>&1)"; then
+              echo "Azure unexpectedly accepted invalid input for assertion '$assertion'." >&2
+              exit 1
+            fi
+            if ! grep -Fq "$assertion" <<<"$output"; then
+              printf '%s\n' "$output" >&2
+              echo "Azure validation failed without reporting assertion '$assertion'." >&2
+              exit 1
+            fi
+            echo "Azure rejected invalid input for assertion '$assertion' as expected."
+          }
+          expect_assert_failure apiServerAccessConfigured \
+            'apiServerAuthorizedIpRangesJson="[]"' "allowUnrestrictedApiServer=false"
+          expect_assert_failure budgetAmountNonnegative \
+            'apiServerAuthorizedIpRangesJson="[\"203.0.113.10/32\"]"' 'budgetAmount="-1"'
+          expect_assert_failure budgetEmailRequired \
+            'apiServerAuthorizedIpRangesJson="[\"203.0.113.10/32\"]"' \
+            'budgetAmount="50"' 'budgetContactEmail=""'
+
       - name: Doctor (read-only preflight; catches preview or quota drift before spending)
         run: bash scripts/bash/lab.sh doctor
 
       - name: Create the azd environment
+        id: azd_environment
         run: >
           azd env new "$AZURE_ENV_NAME" --subscription "$AZURE_SUBSCRIPTION_ID"
           --location "$AZURE_LOCATION" --no-prompt
@@ -114,18 +172,18 @@ jobs:
           if-no-files-found: ignore
 
       - name: Record ownership and managed node resource group for teardown verification
-        if: ${{ always() }}
+        if: ${{ always() && steps.azd_environment.outcome == 'success' }}
         run: |
           python3 -B demo/cleanup.py --state .lab/state.json --snapshot .lab/cleanup-state.json \
             --subscription "$AZURE_SUBSCRIPTION_ID" --environment "$AZURE_ENV_NAME" \
             --resource-group "$KATA_RESOURCE_GROUP"
 
       - name: Tear down
-        if: ${{ always() }}
+        if: ${{ always() && steps.azd_environment.outcome == 'success' }}
         run: azd down --force --purge --no-prompt --environment "$AZURE_ENV_NAME"
 
       - name: Safety net, verify deletion or delete only this recorded owned lab
-        if: ${{ always() }}
+        if: ${{ always() && steps.azd_environment.outcome == 'success' }}
         run: |
           state=.lab/cleanup-state.json
           if [[ ! -f "$state" ]]; then state=.lab/state.json; fi
