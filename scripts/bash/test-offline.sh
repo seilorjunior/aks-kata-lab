@@ -2,7 +2,8 @@
 set -Eeuo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 for tool in jq python3; do command -v "$tool" >/dev/null || { echo "Install $tool." >&2; exit 1; }; done
-temporary_root="$(mktemp -d "${TMPDIR:-/tmp}/kata-bash-test.XXXXXXXX")"
+temporary_root="$root/.offline-bash-test-$$-$RANDOM"
+mkdir -- "$temporary_root"
 trap 'rm -rf -- "$temporary_root"' EXIT
 mkdir -p "$temporary_root/scripts/bash" "$temporary_root/demo"
 cp -- "$root/scripts/bash/lab.sh" "$temporary_root/scripts/bash/lab.sh"
@@ -11,7 +12,7 @@ cp -- "$root/demo/scenarios.py" "$root/demo/fixtures.json" "$root/demo/coding-ta
     "$root/demo/expected.json" "$root/demo/check_expected.py" "$root/demo/dashboard.py" \
     "$root/demo/labkit.py" "$root/demo/experiments.py" "$root/demo/agent_loop.py" "$root/demo/fake_tools.py" \
     "$root/demo/security-checks.py" "$root/demo/blast-radius.py" "$temporary_root/demo/"
-cp -- "$root/demo/recovery.py" "$root/demo/isolation.py" "$temporary_root/demo/"
+cp -- "$root/demo/recovery.py" "$root/demo/isolation.py" "$root/demo/performance.py" "$temporary_root/demo/"
 # The Python experiments run against a built-in fake kubectl/az (demo/fake_tools.py), never a real cluster.
 export LAB_FAKE_TOOLS=1 LAB_FAKE_PRICES=1 LAB_FAKE_SECURITY_FAIL=workspace-size-bounded
 export KATA_TEST_ROOT="$temporary_root"
@@ -359,6 +360,29 @@ grep -q 'Completed 3 same-node cold/template pairs' <<< "$(bash "$lab" paired-be
 jq -se 'any(.[]; .image_cache == "warm")' "$temporary_root"/results/paired-benchmark-*.json > /dev/null
 grep -q 'Completed 1 same-node cold/template pairs' <<< "$(bash "$lab" paired-benchmark --repeats 1 --iterations 3 --cold-image --yes)"
 jq -se 'any(.[]; .image_cache == "cold")' "$temporary_root"/results/paired-benchmark-*.json > /dev/null
+: > "$KATA_TEST_LOG"
+expect_failure 'parallel must be 0..3' bash "$lab" performance-study --parallel 4 --yes
+for invalid_seed in -1 2147483648 invalid 99999999999999999999999999; do
+    expect_failure 'Seed must be 0..2147483647' bash "$lab" performance-study --seed "$invalid_seed" --yes
+done
+[[ ! -s "$KATA_TEST_LOG" ]]
+bash "$lab" performance-study --dry-run --seed 2147483647
+[[ ! -s "$KATA_TEST_LOG" ]]
+expect_failure 'Operation not approved' bash "$lab" performance-study <<< 'n'
+grep -q '8 fresh billable pools per image per repeat' "$temporary_root/failure.log"
+grep -q 'image-reference eviction only, not layer purging; no shared-cache deletions' "$temporary_root/failure.log"
+if grep -q '^kubectl .* delete ' "$KATA_TEST_LOG"; then
+    echo 'Performance study deleted sessions without approval.' >&2; exit 1
+fi
+KATA_TEST_OWNER=foreign expect_failure 'Ownership tags do not match' bash "$lab" performance-study --yes
+grep -q '8 fresh billable pools per image per repeat' <<< "$(bash "$lab" performance-study --iterations 3 --yes)"
+jq -se 'any(.[]; .seed == 0 and .planned_pools == 8 and any(.summary[]; .parallel == 3))' \
+    "$temporary_root"/results/performance-study-*.json > /dev/null
+study_images="python:3.12-slim@sha256:$(printf 'a%.0s' {1..64}),python:3.13-slim@sha256:$(printf 'b%.0s' {1..64})"
+bash "$lab" performance-study --iterations 3 --repeats 2 --parallel 1 --seed 2147483647 --images "$study_images" --yes
+jq -se 'any(.[]; .seed == 2147483647 and .planned_pools == 32 and
+    ([.trials[].image] | unique | length) == 2 and all(.summary[]; .parallel == 1))' \
+    "$temporary_root"/results/performance-study-*.json > /dev/null
 grep -q 'PASS memory-exhaustion' <<< "$(bash "$lab" failure-recovery --recovery safe --yes)"
 grep -q 'PASS node-replacement' <<< "$(bash "$lab" failure-recovery --recovery node --yes)"
 expect_failure 'Operation not approved' bash "$lab" paired-benchmark <<< 'n'

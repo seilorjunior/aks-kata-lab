@@ -18,6 +18,8 @@ include_template=false
 parallel=0
 regions=''
 repeats=1
+images=''
+seed=0
 cold_image=false
 provider=stub
 recovery=safe
@@ -31,12 +33,16 @@ Usage: bash scripts/bash/lab.sh ACTION [OPTIONS]
 Actions: preflight, doctor, deploy, configure, verify, run-demo, run-scenarios,
          benchmark, compare, status, subscriptions, smoke, dashboard,
          security, isolation-boundaries, blast-radius, concurrency, memory, cold-repeat, capacity, agent-loop,
-         paired-benchmark, failure-recovery, stop, start, initialize-template, cleanup
+         paired-benchmark, performance-study, failure-recovery, stop, start, initialize-template, cleanup
 azd hooks: prepare-provision, guard-down, finalize-cleanup
 Options: --scenario all|invoice-reconciliation|incident-triage|sales-analysis|
                     ticket-routing|change-validation
          --mode auto|cold|template  --iterations 3..100 (default 30)
          --parallel N (concurrency, memory) --repeats 1..5 (cold-repeat)
+         --parallel 0..3 (performance-study: 0 selects 3)
+         --repeats 1..5 (performance-study: default 1; recommend 3)
+         --images REF,REF (performance-study: digest-pinned Python-compatible images)
+         --seed 0..2147483647 (performance-study: default 0)
          --regions a,b,c (capacity) --provider stub|openai (agent-loop)
          --cold-image (paired-benchmark: evict the workload image from the node before every sample)
          --recovery safe|node (failure-recovery; node creates and reimages a temporary pool)
@@ -49,7 +55,7 @@ HELP
 }
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --mode|--iterations|--scenario|--filter|--parallel|--regions|--repeats|--provider|--recovery)
+        --mode|--iterations|--scenario|--filter|--parallel|--regions|--repeats|--images|--seed|--provider|--recovery)
             [[ $# -ge 2 ]] || die "Missing value for $1"
             case "$1" in
                 --mode) mode="$2" ;;
@@ -59,6 +65,8 @@ while [[ $# -gt 0 ]]; do
                 --parallel) parallel="$2" ;;
                 --regions) regions="$2" ;;
                 --repeats) repeats="$2" ;;
+                --images) images="$2" ;;
+                --seed) seed="$2" ;;
                 --provider) provider="$2" ;;
                 --recovery) recovery="$2" ;;
             esac
@@ -73,13 +81,18 @@ while [[ $# -gt 0 ]]; do
 done
 case "$action" in
     help|--help|-h) usage; exit 0 ;;
-    preflight|doctor|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|isolation-boundaries|blast-radius|concurrency|memory|cold-repeat|paired-benchmark|failure-recovery|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
+    preflight|doctor|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|isolation-boundaries|blast-radius|concurrency|memory|cold-repeat|paired-benchmark|performance-study|failure-recovery|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
     *) die "Unknown action: $action" ;;
 esac
 [[ "$provider" == stub || "$provider" == openai ]] || die 'Provider must be stub or openai.'
 [[ "$recovery" == safe || "$recovery" == node ]] || die 'Recovery must be safe or node.'
 [[ "$repeats" =~ ^[1-5]$ ]] || die 'Repeats must be 1..5.'
 [[ "$parallel" =~ ^([0-9]|[1-4][0-9]|50)$ ]] || die 'Parallel must be 0..50.'
+[[ "$seed" =~ ^(0|[1-9][0-9]{0,9})$ ]] && (( seed <= 2147483647 )) ||
+    die 'Seed must be 0..2147483647.'
+if [[ "$action" == performance-study ]] && (( parallel > 3 )); then
+    die 'Performance-study parallel must be 0..3 (0 selects 3).'
+fi
 [[ "$mode" == auto || "$mode" == cold || "$mode" == template ]] || die 'Mode must be auto, cold, or template.'
 [[ "$iterations" =~ ^([3-9]|[1-9][0-9]|100)$ ]] || die 'Iterations must be 3..100.'
 case "$scenario" in
@@ -713,6 +726,19 @@ print(f"Benchmark result: mode={sys.argv[2]} samples={len(api)} median={statisti
         [[ "$cold_image" != true ]] || extra=(--cold-image)
         run_experiment paired-benchmark --repeats "$repeats" --iterations "$iterations" \
             ${extra[@]+"${extra[@]}"} ;;
+    performance-study)
+        assert_runtime
+        assert_ownership
+        printf 'Cost scope: 8 fresh billable pools per image per repeat (2 cache arms x 2 probes x 2 guest modes), one at a time.\n'
+        printf 'Cold cache means image-reference eviction only, not layer purging; no shared-cache deletions.\n'
+        approve 'Create and delete billable study pools and run privileged template/cache-inspection pods as node root?'
+        remove_sessions
+        study_parallel="$parallel"
+        (( study_parallel != 0 )) || study_parallel=3
+        extra=()
+        [[ -z "$images" ]] || extra=(--images "$images")
+        run_experiment performance-study --iterations "$iterations" --repeats "$repeats" \
+            --parallel "$study_parallel" --seed "$seed" ${extra[@]+"${extra[@]}"} ;;
     failure-recovery)
         assert_runtime
         assert_ownership

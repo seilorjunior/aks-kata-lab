@@ -66,7 +66,7 @@ def load_benchmark(results, mode):
             "client_stats": stats(client), "node_image": rows[0].get("NodeImage", ""), "harness": rows[0].get("Harness", "")}
 
 
-EXPERIMENT_STEMS = ("security", "isolation-boundaries", "blast-radius", "concurrency", "memory", "cold-repeat", "paired-benchmark",
+EXPERIMENT_STEMS = ("security", "isolation-boundaries", "blast-radius", "concurrency", "memory", "cold-repeat", "paired-benchmark", "performance-study",
                     "failure-recovery", "capacity", "agent-loop")
 
 
@@ -321,6 +321,41 @@ def render_experiments(data):
                      + f'<p class="meta">95% paired interval (s): {esc(interval.get("low"))} to {esc(interval.get("high"))}. '
                        f'{esc(interval.get("reason", interval.get("method", "")))}</p>'
                      + f'<p class="caution">{esc(report["limitations"])} Complete: {esc(report["complete"])}</p></section>')
+    if "performance-study" in found:
+        report = found["performance-study"]
+        rows = []
+        for group in report["summary"]:
+            ready = group["ready_seconds"] or {}
+            throughput = group["batch_throughput_pods_per_second"] or {}
+            pools = group["independent_pool_medians"] or {}
+            row = {"image": group["image"], "guest": group["mode"], "cache": group["cache"],
+                   "probe": group["probe"], "parallel": group["parallel"],
+                   "Ready p50 (s)": ready.get("median"), "Ready p95 (s)": ready.get("p95"),
+                   "pool count": pools.get("n", 0), "failures": group["failures"],
+                   "unverified cache batches": group["unverified_cache_batches"],
+                   "pods/s (median batch)": throughput.get("median")}
+            for phase, summary in group["phases"].items():
+                row[phase] = f'{summary["median"]} (n={summary["n"]})' if summary else "unknown"
+            rows.append(row)
+        columns = ["image", "guest", "cache", "probe", "parallel", "pool count", "Ready p50 (s)",
+                   "Ready p95 (s)", "failures", "unverified cache batches", "pods/s (median batch)",
+                   "SchedulingSeconds", "ImagePullSeconds", "SandboxStartSeconds", "ContainerToReadySeconds",
+                   "ApplicationInitSeconds", "SandboxReadySeconds"]
+        calibration = [{"trial": t["id"],
+                        "exec round trip p50 (s)": t["probe_calibration"]["exec_roundtrip_seconds"]["median"],
+                        "in-guest HTTP p50 (s)": t["probe_calibration"]["in_guest_http_seconds"]["median"],
+                        "non-HTTP residual p50 (s)": t["probe_calibration"]["non_http_residual_seconds"]["median"]}
+                       for t in report["trials"] if "probe_calibration" in t]
+        parts.append('<section><h2>Randomized startup performance study</h2>'
+                     + f'<p>Complete: {esc(report["complete"])}; evidence checks passed: {esc(report["passed"])}. '
+                       f'Planned fresh pools: {esc(report["planned_pools"])}.</p>'
+                     + table(rows, columns)
+                     + '<h3>Probe overhead calibration (after startup measurements)</h3>'
+                     + table(calibration, ["trial", "exec round trip p50 (s)", "in-guest HTTP p50 (s)",
+                                           "non-HTTP residual p50 (s)"])
+                     + f'<p class="caution">{esc(report["limitations"])}</p>'
+                     + f'<p class="meta">Guest boot: {esc(report["guest_boot"]["status"])}. '
+                       f'{esc(report["guest_boot"]["reason"])}</p></section>')
     if "failure-recovery" in found:
         report = found["failure-recovery"]
         rows = [{"check": r["check"], "result": "PASS" if r["passed"] else "FAIL", "expected": r["expected"]}

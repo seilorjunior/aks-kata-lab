@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('Preflight', 'Doctor', 'Deploy', 'PrepareProvision', 'Configure', 'Verify', 'RunDemo', 'RunScenarios',
         'Benchmark', 'Compare', 'Status', 'Subscriptions', 'Smoke', 'Dashboard', 'Security', 'IsolationBoundaries', 'BlastRadius', 'Concurrency',
-        'Memory', 'ColdRepeat', 'PairedBenchmark', 'FailureRecovery', 'Capacity', 'AgentLoop', 'Stop', 'Start', 'InitializeTemplate', 'Cleanup', 'GuardDown',
+        'Memory', 'ColdRepeat', 'PairedBenchmark', 'PerformanceStudy', 'FailureRecovery', 'Capacity', 'AgentLoop', 'Stop', 'Start', 'InitializeTemplate', 'Cleanup', 'GuardDown',
         'FinalizeCleanup')]
     [string] $Action,
     [ValidateSet('auto', 'cold', 'template')]
@@ -24,6 +24,9 @@ param(
     [string] $Regions = '',
     [ValidateRange(1, 5)]
     [int] $Repeats = 1,
+    [string] $Images = '',
+    [ValidateRange(0, 2147483647)]
+    [int] $Seed = 0,
     [ValidateSet('stub', 'openai')]
     [string] $Provider = 'stub',
     [ValidateSet('safe', 'node')]
@@ -32,6 +35,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($Action -eq 'PerformanceStudy' -and $Parallel -gt 3) {
+    throw 'PerformanceStudy Parallel must be 0..3 (0 selects 3).'
+}
 # -Yes approves every prompt of this script (including privileged steps requested explicitly); azd may still ask.
 # LAB_ASSUME_YES=1 does the same for unattended CI; never set it on a machine you use for anything else.
 if ($Yes -or $env:LAB_ASSUME_YES -eq '1') { $ConfirmPreference = 'None' }
@@ -931,6 +937,20 @@ switch ($Action) {
         $pairedArgs = @('--repeats', "$Repeats", '--iterations', "$Iterations")
         if ($ColdImage) { $pairedArgs += '--cold-image' }
         Invoke-Experiment 'paired-benchmark' $pairedArgs $node
+    }
+    'PerformanceStudy' {
+        $node = Assert-Runtime
+        Assert-Ownership
+        Write-Host 'Cost scope: 8 fresh billable pools per image per repeat (2 cache arms x 2 probes x 2 guest modes), one at a time.'
+        Write-Host 'Cold cache means image-reference eviction only, not layer purging; no shared-cache deletions.'
+        if (-not $PSCmdlet.ShouldProcess($config.ClusterName,
+            'Create and delete billable study pools and run privileged template/cache-inspection pods as node root')) { break }
+        Remove-Sessions
+        $studyParallel = if ($Parallel -eq 0) { 3 } else { $Parallel }
+        $studyArgs = @('--iterations', "$Iterations", '--repeats', "$Repeats",
+            '--parallel', "$studyParallel", '--seed', "$Seed")
+        if ($Images) { $studyArgs += @('--images', $Images) }
+        Invoke-Experiment 'performance-study' $studyArgs $node
     }
     'FailureRecovery' {
         $node = Assert-Runtime

@@ -5,7 +5,7 @@ $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $entrypoint = Join-Path $root 'scripts\ps1\lab.ps1'
 if (Test-Path (Join-Path $root '.lab\state.json')) {
     # A live lab exists here: run from a clean copy so its state, kubeconfig, and results are never touched.
-    $copy = Join-Path ([System.IO.Path]::GetTempPath()) "kata-ps-suite-$([guid]::NewGuid())"
+    $copy = Join-Path $root ".offline-ps-suite-$([guid]::NewGuid())"
     New-Item -ItemType Directory -Path $copy | Out-Null
     try {
         foreach ($item in @('scripts', 'demo', 'manifests', 'tests', 'infra', 'azure.yaml', 'lab.config.json')) {
@@ -253,7 +253,7 @@ $global:kataOffline.CliVersion = '2.79.0'
 Expect-Failure { & $entrypoint -Action Doctor 6>&1 | Out-Null } 'Doctor found blocking problems'
 $global:kataOffline.CliVersion = '2.80.0'
 
-$temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) "kata-azd-test-$([guid]::NewGuid())"
+$temporaryRoot = Join-Path $root ".offline-ps-test-$([guid]::NewGuid())"
 $savedEnvironment = @{}
 foreach ($key in @('AZURE_ENV_NAME', 'AZURE_SUBSCRIPTION_ID', 'AZURE_LOCATION', 'LAB_FAKE_TOOLS', 'LAB_FAKE_PRICES', 'LAB_FAKE_SECURITY_FAIL', 'LAB_ASSUME_YES', 'KATA_RESOURCE_GROUP', 'KATA_CLUSTER_NAME')) {
     $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
@@ -537,6 +537,40 @@ try {
     if ($out -match 'Fresh pool') { throw 'ColdRepeat added a pool without approval.' }
     $out = & $lab -Action PairedBenchmark -Iterations 3 -Repeats 3 -Yes 6>&1 | Out-String
     if ($out -notmatch 'Completed 3 same-node cold/template pairs') { throw "PairedBenchmark output: $out" }
+    $global:kataOffline.Commands.Clear()
+    Expect-Failure { & $lab -Action PerformanceStudy -Parallel 4 -Yes } 'Parallel must be 0..3'
+    foreach ($invalidSeed in @('-1', '2147483648', 'invalid')) {
+        Expect-Failure { & $lab -Action PerformanceStudy -Seed $invalidSeed -Yes } 'Seed'
+    }
+    if ($global:kataOffline.Commands.Count -ne 0) { throw 'Invalid study options issued external commands.' }
+    $out = & $lab -Action PerformanceStudy -WhatIf 6>&1 | Out-String
+    if ($out -notmatch '8 fresh billable pools per image per repeat' -or
+        $out -notmatch 'image-reference eviction only, not layer purging; no shared-cache deletions') {
+        throw "PerformanceStudy omitted scope warnings: $out"
+    }
+    if ($global:kataOffline.Commands | Where-Object { $_ -match '^kubectl .* delete ' }) {
+        throw 'PerformanceStudy deleted sessions without approval.'
+    }
+    $global:kataOffline.ForeignOwner = $true
+    Expect-Failure { & $lab -Action PerformanceStudy -Yes } 'Ownership tags do not match'
+    $global:kataOffline.ForeignOwner = $false
+    $out = & $lab -Action PerformanceStudy -Iterations 3 -Yes 6>&1 | Out-String
+    if ($out -notmatch '8 fresh billable pools per image per repeat') { throw "PerformanceStudy output: $out" }
+    $study = Get-ChildItem (Join-Path $temporaryRoot 'results') -Filter 'performance-study-*.json' |
+        Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Raw | ConvertFrom-Json
+    if ($study.seed -ne 0 -or $study.planned_pools -ne 8 -or
+        @($study.summary | Where-Object { $_.parallel -eq 3 }).Count -eq 0) {
+        throw 'PerformanceStudy did not forward default seed/repeats or map Parallel=0 to 3.'
+    }
+    $studyImages = 'python:3.12-slim@sha256:' + ('a' * 64) + ',python:3.13-slim@sha256:' + ('b' * 64)
+    & $lab -Action PerformanceStudy -Iterations 3 -Repeats 2 -Parallel 1 -Seed 2147483647 -Images $studyImages -Yes | Out-Null
+    $study = Get-ChildItem (Join-Path $temporaryRoot 'results') -Filter 'performance-study-*.json' |
+        Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Raw | ConvertFrom-Json
+    if ($study.seed -ne 2147483647 -or $study.planned_pools -ne 32 -or
+        @($study.trials.image | Select-Object -Unique).Count -ne 2 -or
+        @($study.summary | Where-Object { $_.parallel -ne 1 }).Count -ne 0) {
+        throw 'PerformanceStudy did not forward explicit images/repeats/parallel/seed.'
+    }
     $out = & $lab -Action FailureRecovery -Recovery safe -Yes 6>&1 | Out-String
     if ($out -notmatch 'PASS memory-exhaustion' -or $out -notmatch 'PASS pod-replacement') { throw "FailureRecovery output: $out" }
     $out = & $lab -Action FailureRecovery -Recovery node -Yes 6>&1 | Out-String

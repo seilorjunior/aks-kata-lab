@@ -7,8 +7,9 @@ approval prompt, the recorded lab state, and the runtime/ownership checks first;
 [dashboard](../README.md#dashboard).
 
 **Reference run:** one disposable cluster in `eastus2`, Kubernetes 1.37, Azure Linux Kata node image
-`202611.13.0`, two `Standard_D4ads_v6` nodes, run on 2026-12-04. Everything below is a result from that one
-cluster, not a general claim. Kata v2 is a public preview and behavior may change; see [preview-watch.md](preview-watch.md).
+`202611.13.0`, two `Standard_D4ads_v6` nodes, run on 2026-12-04. Historical findings below apply to that one
+cluster, not a general claim; newer exercises explicitly marked offline-only have no live results yet.
+Kata v2 is a public preview and behavior may change; see [preview-watch.md](preview-watch.md).
 
 | Experiment | PowerShell | Bash | Changes anything? |
 | --- | --- | --- | --- |
@@ -19,6 +20,7 @@ cluster, not a general claim. Kata v2 is a public preview and behavior may chang
 | [Memory per idle pod](#memory-per-idle-pod) | `-Action Memory` | `memory` | Replaces disposable pods |
 | [Repeated cold starts](#repeated-cold-starts-on-fresh-pools) | `-Action ColdRepeat -Repeats 2` | `cold-repeat --repeats 2` | Adds and deletes a **billable** node pool (asks first) |
 | [Paired application-ready measurements](#paired-application-ready-measurements) | `-Action PairedBenchmark -Repeats 3` | `paired-benchmark --repeats 3` | **Billable** fresh pools and privileged template initialization |
+| [Randomized performance study](#randomized-performance-study) | `-Action PerformanceStudy -Repeats 3` | `performance-study --repeats 3` | **24 billable pools per image** at three repeats; privileged template/cache helpers |
 | [Failure recovery](#failure-recovery) | `-Action FailureRecovery -Recovery safe` | `failure-recovery --recovery safe` | Bounded failures in disposable pods; node mode creates/deletes pools |
 | [Region capacity](#region-capacity-and-price) | `-Action Capacity` | `capacity` | Read-only |
 | [Agent in the loop](#agent-in-the-loop) | `-Action AgentLoop` | `agent-loop` | Replaces disposable pods |
@@ -193,6 +195,109 @@ bash scripts/bash/lab.sh paired-benchmark --repeats 3 --iterations 30 --cold-ima
 
 These commands create billable temporary pools and run privileged initialization (and eviction in the cold-image arm);
 they are not offline checks.
+
+### Randomized performance study
+
+`PerformanceStudy` / `performance-study` adds a separate, versioned `python-study-v1` harness.
+It is **offline-tested only**; do not interpret synthetic samples as performance measurements.
+The existing paired benchmark and its output format remain available.
+
+```powershell
+.\scripts\ps1\lab.ps1 -Action PerformanceStudy -Repeats 3 -Iterations 30 -Parallel 3 -Seed 0
+```
+
+```bash
+bash scripts/bash/lab.sh performance-study --repeats 3 --iterations 30 --parallel 3 --seed 0
+```
+
+**Cost and privileges:** each image needs **8 fresh pools per repeat**, one at a time:
+guest cold/template x workload-image-cache warm/cold x exec/HTTP readiness.
+The command above therefore creates and deletes **24 billable pools** for the default image.
+It measures sequential submissions and bounded bursts on each pool; `Iterations` is the sample count
+**per load level**, not per pool overall. Three parallel pods keep the existing 1-CPU/2-GiB requests,
+2-CPU/2-GiB limits, managed runtime, non-root security context and deny-all namespace policies.
+Do not run another exercise concurrently. Existing ownership, cost and privileged-step approvals apply.
+A pre-existing `katastudy` pool is refused, and owned pools are removed and their absence verified.
+The study must not use a different current kubectl context when the lab's recorded kubeconfig/state is missing.
+
+#### What the study controls
+
+- Each guest treatment gets a **different fresh node**, rather than always measuring cold then template on one node.
+  Blocks and treatment order are randomized with a recorded seed; every repeat covers the full matrix.
+  Node UIDs must be unique. At least three independent pool pairs are needed for the descriptive bootstrap interval.
+  The interval resamples repeat-block pool-median differences, never individual pods. Failure, incomplete blocks,
+  unverified cache evidence, or changing node/container images suppress it. Separate fresh pools add host variance;
+  randomized order reduces systematic order bias, but does not remove all environmental effects.
+- A discarded application warm-up precedes samples in each trial. Before **every batch**, a short-lived privileged
+  host-runtime helper checks the CRI image listing. Warm batches require the workload digest to be present;
+  cold batches remove only the workload image reference and verify it is absent from that listing.
+  Only helpers on the temporary node run privileged. No shared layer/content directory is deleted.
+- A cold batch must also have a workload `Pulling`/`Pulled` event pair; a warm batch must have explicit cached-image
+  events for every sample. Missing/ambiguous evidence makes the study's evidence check fail, without discarding data.
+  Cold bursts share the initial cache state: some pods may reuse an image pulled by another pod in that burst.
+  **Reference absence plus a pull event does not prove a full network download.** Shared layers, the base node image,
+  registry caches and runtime behavior can still affect pulls. Fully layer-cold claims require additional supported
+  transfer/content evidence; the study deliberately does not purge a shared runtime store to manufacture that claim.
+- Both probe arms run the same small standard-library Python HTTP server, listening on the pod interface.
+  The exec arm starts Python for each readiness check; the HTTP arm uses a kubelet HTTP GET instead.
+  No Service, ingress, host networking, public endpoint or NetworkPolicy exception is added.
+  HTTP-probe compatibility with this managed preview still needs a live check; failure stops the study with partial
+  evidence instead of silently falling back to exec. Every Ready sample gets an additional local HTTP verification,
+  **after** the recorded batch readiness duration.
+
+#### Image and registry comparison
+
+Use `-Images` / `--images` with one to three **distinct digest-pinned, Python-compatible** images to replace the
+default image list. References are kept separate in reports; the study never silently substitutes an image.
+For example, compare the lab's slim image with this smaller Alpine candidate:
+
+```powershell
+$images = 'python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e,python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd'
+.\scripts\ps1\lab.ps1 -Action PerformanceStudy -Images $images -Repeats 3 -Iterations 30 -Parallel 3
+```
+
+```bash
+images='python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e,python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd'
+bash scripts/bash/lab.sh performance-study --images "$images" --repeats 3 --iterations 30 --parallel 3
+```
+
+This two-image example requires **48 pool lifecycles**, not 24.
+The Alpine tag's index digest was checked against the public Docker Hub tag API on 2026-12-07;
+its listed Linux amd64 compressed image size was 19,670,553 bytes. This is registry metadata,
+**not** proof of live AKS compatibility, a measured download size, or faster application readiness.
+Alpine uses musl rather than glibc: test the actual application's native dependencies before adopting it.
+To test registry locality, provide an approved same-region registry copy pinned to a verified digest,
+with pull permissions already configured. The study does not provision registries, copy private code/images,
+change identities, or grant access automatically. Do not compare images that accidentally change application behavior.
+
+#### Evidence and interpretation
+
+Raw CSV rows and a JSON report are retained, including partial runs. The dashboard adds the study summary and
+calibration tables. Reports distinguish:
+
+- Pod creation-to-Ready p50/p95, failures, independent pool-median counts and descriptive phase statistics.
+- Batch submission duration and client-observed ready duration; submission is bounded but uses sequential kubectl
+  create calls, not simultaneous API requests. Throughput is successful pods divided by that client duration,
+  so it includes client/API overhead. A zero-duration batch has unavailable throughput and is omitted from throughput
+  summaries. The final smaller batch is recorded with its actual requested size.
+- Application import/server-bind duration from an application-local monotonic clock (`ApplicationInitSeconds`).
+  It excludes interpreter startup, guest boot and the subsequent readiness-probe interval.
+- Five post-start calibration execs per trial, each reporting in-guest HTTP time and outer exec round-trip time.
+  Their difference includes kubectl/API/exec, Python startup and serialization; it is **not pure probe CPU overhead**
+  and is not subtracted from startup timings. The HTTP probe arm avoids launching Python on every readiness check.
+- Before/after node CPU/memory snapshots and pressure conditions. Missing metrics-server is recorded explicitly.
+  Snapshots are coarse observations, not peak memory or continuous contention traces.
+- `SandboxReadySeconds`, when `PodReadyToStartContainers` and scheduling timestamps are available. This covers
+  sandbox/network setup and is **not guest boot alone**. `GuestBootSeconds` remains blank and the JSON explicitly
+  reports guest boot as unmeasured: no verified managed-runtime guest-only tracing source is wired into the lab.
+  Do not enable unsupported host runtime tracing/configuration or weaken isolation just to fill that column.
+  See [Kubernetes pod conditions](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-conditions)
+  and [the managed runtime's documented controls](https://learn.microsoft.com/azure/aks/use-pod-sandboxing).
+
+Optimize only the dominant measured component: smaller/local images for pull-heavy runs, the HTTP probe arm when
+exec overhead is material and live compatibility is established, and preinitialized guests only when independent
+pool evidence supports their benefit. Do not lower guest resources, skip readiness checks or weaken policy to
+produce a faster number. No performance gain is asserted until live evidence has been collected.
 
 ## Failure recovery
 

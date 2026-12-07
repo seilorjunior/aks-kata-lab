@@ -617,6 +617,13 @@ def run_capacity(lab, args, price_lookup=None):
 
 
 # ---------------------------------------------------------------- entry point
+def study_seed(value):
+    number = int(value)
+    if not 0 <= number <= 2147483647:
+        raise argparse.ArgumentTypeError("Seed must be 0..2147483647.")
+    return number
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="experiment", required=True)
@@ -638,6 +645,8 @@ def build_parser():
                       "iterations": {"type": int, "choices": range(3, 101), "default": 30}}
     add("cold-repeat", **repeat_options)
     add("paired-benchmark", cold_image={"action": "store_true"}, **repeat_options)
+    add("performance-study", images={"default": ""}, seed={"type": study_seed, "default": 0},
+        parallel={"type": int, "choices": range(1, 4), "default": 3}, **repeat_options)
     add("failure-recovery", recovery={"default": "safe", "choices": ["safe", "node"]})
     add("capacity", regions={"default": DEFAULT_REGIONS}, nodes={"type": int, "default": 2})
     add("agent-loop", provider={"default": "stub", "choices": ["stub", "openai"]})
@@ -657,6 +666,9 @@ def main(argv=None, runner=None):
         if args.experiment == "isolation-boundaries":
             from isolation import run_isolation_boundaries
             return run_isolation_boundaries(lab, args)
+        if args.experiment == "performance-study":
+            from performance import run_study
+            return run_study(lab, args)
         handlers = {"security": run_security, "blast-radius": run_blast_radius, "concurrency": run_concurrency,
                     "memory": run_memory, "cold-repeat": run_cold_repeat, "paired-benchmark": run_paired_benchmark,
                     "capacity": run_capacity}
