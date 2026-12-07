@@ -8,30 +8,45 @@ Optionally it also runs weekly (Monday 05:17 UTC) to catch preview, quota, or no
 variable `LIVE_E2E_SCHEDULED` is `true`; `LIVE_E2E_LOCATION` selects the region (default `eastus2`). Each scheduled run
 bills like a manual one and still waits for `live-azure` approval. A read-only `doctor` step runs before provisioning.
 
-> **Status: written, not yet run on GitHub.** The Bash smoke test itself *was* run end to end against a real cluster
-> from Git Bash on Windows (see the README status table). This workflow, its OIDC sign-in, and azd in CI have not been
-> exercised. Expect to fix small things on the first run.
+> **Status: blocked on organization setup.** This public repository is currently under a personal GitHub account, so
+> the required organization runner group and its workflow restriction are not configured. The Azure variables and
+> runner configuration are also not available to the current integration. The workflow intentionally does not fall
+> back to an unrestricted API endpoint. The Bash smoke test itself *was* run end to end against a real cluster from
+> Git Bash on Windows (see the README status table); this workflow, its OIDC sign-in, and azd in CI have not been
+> exercised.
 
 ## One-time setup
 
 1. **Use a dedicated subscription** that you are happy to spend a few dollars in per run. Check region and quota with
    the `Capacity` action first.
-2. **Create an app registration (or user-assigned managed identity)** for GitHub and give it a **federated credential**:
-   issuer `https://token.actions.githubusercontent.com`, subject `repo:<owner>/<repo>:environment:live-azure`, audience
-   `api://AzureADTokenExchange`. No client secret is created or stored.
-3. **Grant it Contributor on the subscription.** The lab registers the preview feature
+2. **Transfer the repository to a GitHub organization** before configuring OIDC. Create an organization runner group named
+   `live-e2e-fixed-egress`; restrict it to this repository and only
+   `<org>/aks-kata-lab/.github/workflows/live-e2e.yml@refs/heads/main`; protect `main`. Register a dedicated Linux
+   self-hosted runner in that group with the label `kata-live-egress`, give it a stable outbound IPv4 address, and
+   install `jq` and `kubectl`. Do not share it with untrusted workloads. This restriction is required because the
+   repository is public: untrusted pull-request workflows must not be able to target the runner.
+3. **Create the GitHub environment `live-azure`** (Settings, Environments) and add **required reviewers** so a run cannot
+   start without a human accepting the cost. Do not allow it for pull requests from forks.
+4. **Create an app registration (or user-assigned managed identity)** for GitHub and give it a **federated credential**:
+   issuer `https://token.actions.githubusercontent.com`, subject
+   `repo:<org>/aks-kata-lab:environment:live-azure`, audience `api://AzureADTokenExchange`. No client secret is created
+   or stored.
+5. **Grant it Contributor on the subscription.** The lab registers the preview feature
    `Microsoft.ContainerService/KataVMIsolationV2Preview` and the resource provider, creates a resource group, and
    deploys AKS, which Contributor covers. Tighten this to a custom role once it works.
-4. **Create the GitHub environment `live-azure`** (Settings, Environments) and add **required reviewers** so a run cannot
-   start without a human accepting the cost. Do not allow it for pull requests from forks.
-5. **Add repository variables** (not secrets; they are identifiers): `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
-   `AZURE_SUBSCRIPTION_ID`. The job is skipped while `AZURE_CLIENT_ID` is empty.
+6. **Add repository variables** (not secrets; they are identifiers/configuration): `AZURE_CLIENT_ID`,
+   `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, and `LIVE_E2E_API_SERVER_AUTHORIZED_IP_RANGES`. Set the last value to
+   a JSON array of CIDRs matching the runner's stable egress, for example `["203.0.113.10/32"]` (replace the
+   documentation-only address). The workflow rejects an empty or non-string JSON array and always disables
+   unrestricted API access; provisioning validates CIDR syntax. The job is skipped while `AZURE_CLIENT_ID` is empty.
 
 ## What a run does
 
 - Creates the azd environment `kata-ci-<run id>-<attempt>` and provisions unique resource names
   `rg-kata-ci-<run id>-<attempt>` and `aks-kata-ci-<run id>-<attempt>`. The azd hooks approve through `LAB_ASSUME_YES=1`.
-- GitHub-hosted runner egress IPs are not stable. This workflow explicitly sets `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` for its disposable, approval-gated cluster; use a fixed runner and allowlist instead if you need to avoid an unrestricted public API endpoint.
+- Applies the configured CIDR allowlist to `lab.config.json` for the job and keeps unrestricted API access disabled.
+- Uses Azure's deployment validation API to check that the Bicep API-access and budget assertions reject invalid inputs.
+  This step validates the compiled template only; it does not deploy resources.
 - Runs `bash scripts/bash/lab.sh smoke` (optionally `--include-template`) and builds the dashboard.
 - Uploads `results/` as an artifact. It does **not** upload `.lab/` (kubeconfig, ownership token) or `.azure/`.
 - Always attempts teardown with `azd down --force --purge`. The [cleanup helper](../demo/cleanup.py) then confirms

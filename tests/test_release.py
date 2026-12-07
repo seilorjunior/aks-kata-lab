@@ -132,6 +132,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("azure-cli==2.80.0", live)
         self.assertIn('[[ "$cli_version" == 2.80.0 ]]', live)
         self.assertIn("version: 0.45.6", live)
+        self.assertIn("group: live-e2e-fixed-egress", live)
+        self.assertIn("labels: kata-live-egress", live)
+        self.assertIn("LIVE_E2E_API_SERVER_AUTHORIZED_IP_RANGES", live)
+        self.assertNotIn("LAB_ALLOW_UNRESTRICTED_API_SERVER", live)
+        for assertion in ("apiServerAccessConfigured", "budgetAmountNonnegative", "budgetEmailRequired"):
+            self.assertIn(f"expect_assert_failure {assertion}", live)
+        self.assertIn("steps.azd_environment.outcome == 'success'", live)
         for gate in ("test_*.py", "scripts/ps1/test-offline.ps1", "scripts/bash/test-offline.sh",
                      "bicep build infra/main.bicep", "$LASTEXITCODE", "PSScriptAnalyzer -RequiredVersion 1.24.0",
                      "version: 0.45.6", "version: v0.10.0"):
