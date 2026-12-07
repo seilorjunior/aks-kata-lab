@@ -285,14 +285,56 @@ class PairedBenchmarkTests(ExperimentCase):
             "containerStatuses": [{"state": {"running": {"startedAt": "2026-01-01T00:00:09Z"}}}]}}
         events = [{"reason": "Pulling", "lastTimestamp": "2026-01-01T00:00:01Z"},
                   {"reason": "Pulled", "lastTimestamp": "2026-01-01T00:00:04Z",
-                   "message": 'Successfully pulled image "x" in 1m2.5s (1m3s including waiting)'}]
+                   "message": 'Successfully pulled image "x" in 2.5s (3s including waiting)'}]
         cold = experiments.phase_timings(pod, events)
-        self.assertEqual(cold["ImagePullSeconds"], 62.5)
-        self.assertEqual(cold["SandboxStartSeconds"], 0.0)
-        warm = experiments.phase_timings(pod, [])
+        self.assertEqual(cold["ImagePullSeconds"], 2.5)
+        self.assertEqual(cold["SandboxStartSeconds"], 5.5)
+        warm = experiments.phase_timings(pod, [
+            {"reason": "Pulled", "message": 'Container image "x" already present on machine'}])
         self.assertEqual((warm["SchedulingSeconds"], warm["ImagePullSeconds"], warm["SandboxStartSeconds"],
                           warm["ContainerToReadySeconds"]), (1.0, 0.0, 8.0, 1.0))
         self.assertEqual(experiments.pulled_seconds('pulled in 350ms (x)'), 0.35)
+        self.assertEqual(experiments.pulled_seconds('pulled in 1m2.5s (x)'), 62.5)
+        for missing in ([], events[:1], [{"reason": "Pulled", "message": "Image pulled"}]):
+            with self.subTest(events=missing):
+                unknown = experiments.phase_timings(pod, missing)
+                self.assertIsNone(unknown["ImagePullSeconds"])
+                self.assertIsNone(unknown["SandboxStartSeconds"])
+                self.assertEqual(unknown["ContainerToReadySeconds"], 1.0)
+        self.assertEqual(experiments.phase_timings(pod, events[1:])["ImagePullSeconds"], 2.5)
+        events[1]["message"] = "Image pulled"
+        fallback = experiments.phase_timings(pod, events)
+        self.assertEqual((fallback["ImagePullSeconds"], fallback["SandboxStartSeconds"]), (3.0, 5.0))
+        for ambiguous in (
+                [events[0], events[1], events[1]],
+                [dict(events[0], count=2), dict(events[1], message="Successfully pulled in 2s")],
+                [dict(events[1], count=2)],
+                [dict(events[0], lastTimestamp="2026-01-01T00:00:05Z"), events[1]],
+                [{"reason": "Pulling"}, {"reason": "Pulled"}]):
+            with self.subTest(events=ambiguous):
+                unknown = experiments.phase_timings(pod, ambiguous)
+                self.assertIsNone(unknown["ImagePullSeconds"])
+                self.assertIsNone(unknown["SandboxStartSeconds"])
+
+    def test_missing_pull_events_remain_unknown_in_csv_and_phase_statistics(self):
+        runner = FakeRunner()
+        original = runner._get
+
+        def without_events(argv, namespace):
+            return labkit.Result('{"items": []}') if argv[0] == "events" else original(argv, namespace)
+
+        runner._get = without_events
+        code, out = self.run_experiment("paired-benchmark", runner, "--repeats", "3", "--iterations", "3")
+        self.assertEqual(code, 0, out)
+        for pair in self.latest("paired-benchmark")["pairs"]:
+            for mode in ("cold", "template"):
+                phases = pair[mode]["phases"]
+                self.assertIsNone(phases["ImagePullSeconds"])
+                self.assertIsNone(phases["SandboxStartSeconds"])
+                self.assertEqual(phases["ContainerToReadySeconds"]["n"], 3)
+                with (self.results / pair[mode]["csv"]).open(newline="") as stream:
+                    rows = list(csv.DictReader(stream))
+                self.assertTrue(all(r["ImagePullSeconds"] == "" and r["SandboxStartSeconds"] == "" for r in rows))
 
     def test_repeated_node_identity_refuses_independent_pool_comparison(self):
         runner = FakeRunner()

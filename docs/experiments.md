@@ -155,16 +155,44 @@ mode and retain raw CSVs.
 
 ### Phase breakdown and cold-image arm
 
-Each paired CSV row also carries `SchedulingSeconds`, `ImagePullSeconds`, `SandboxStartSeconds`,
-`ContainerToReadySeconds` and `ImageCache` (`warm` or `cold`), derived from pod conditions, container start time and the
-`Pulling`/`Pulled` events (pull time is parsed from the kubelet message when present; 0 means the image was cached).
-`SandboxStartSeconds` is scheduling-to-container-running minus pull; it still **includes guest VM boot** plus runtime
-and container setup, which Kubernetes does not report separately. The JSON report adds per-mode `phases` statistics.
+Each paired CSV row carries these phases, derived from pod conditions, container start time and kubelet events:
+
+| Column | Measured interval |
+|---|---|
+| `SchedulingSeconds` | Pod creation to scheduling |
+| `ImagePullSeconds` | Pull duration parsed from the `Pulled` message, or the `Pulling`/`Pulled` event interval |
+| `SandboxStartSeconds` | Scheduling to container running, minus pull; **includes guest VM boot** plus runtime/container setup |
+| `ContainerToReadySeconds` | Container running to Pod Ready, including the HTTP readiness probe |
+
+Kubernetes does not expose guest boot separately; the sandbox column is a residual, not a pure boot measurement.
+Zero pull time requires an explicit "already present on machine" event. Missing/incomplete events without a usable
+duration, repeated pull attempts, or invalid event intervals yield unknown pull and dependent sandbox times
+(blank CSV cells; JSON `null`), not a cache hit. Unknown values are excluded from per-mode `phases` statistics;
+each statistic's `n` is its observed sample count, and no observations yields `null`.
+The dashboard displays phase medians, observed counts, unknowns and the image-cache arm.
+
+`Mode=cold|template` describes **guest-template state**, independently of `ImageCache=warm|cold`, which labels the
+requested workload-image-cache arm rather than proving a cache hit for each sample.
 
 By default samples are image-cache-warm. Pass `--cold-image` (`-ColdImage` in PowerShell) to evict the workload image
 from the node with a short-lived privileged `kube-system` pod (`crictl rmi` via `nsenter`) before every sample, so each
 pod pays a full pull. Do not compare warm and cold-image CSVs as if they were one series. This arm is offline-validated
 only; the eviction command has not been run on a live node.
+
+Run the arms separately and retain both outputs:
+
+```powershell
+.\scripts\ps1\lab.ps1 -Action PairedBenchmark -Repeats 3 -Iterations 30
+.\scripts\ps1\lab.ps1 -Action PairedBenchmark -Repeats 3 -Iterations 30 -ColdImage
+```
+
+```bash
+bash scripts/bash/lab.sh paired-benchmark --repeats 3 --iterations 30
+bash scripts/bash/lab.sh paired-benchmark --repeats 3 --iterations 30 --cold-image
+```
+
+These commands create billable temporary pools and run privileged initialization (and eviction in the cold-image arm);
+they are not offline checks.
 
 ## Failure recovery
 

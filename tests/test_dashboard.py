@@ -117,7 +117,10 @@ class DashboardTests(unittest.TestCase):
                          "DEMONSTRATED", "Density and concurrency", "Predicted capacity", "Memory per idle pod", "kata-v1",
                          "Cold starts on fresh node pools", "Region capacity", "VM size not offered",
                          "Agent in the loop", "scripted stub", "within the fresh-pool spread", "not a proven speed-up",
-                         "Paired application-ready benchmarks", "Failure recovery", "Correctness", "Model refusal"):
+                         "Paired application-ready benchmarks", "Workload image-cache arm: warm",
+                         "Startup phase medians", "ImagePullSeconds", "SandboxStartSeconds",
+                         "ContainerToReadySeconds", "guest boot alone", "0.0 (n=3)",
+                         "Failure recovery", "Correctness", "Model refusal"):
             self.assertIn(expected, page)
         self.assertNotIn("Experiments not run yet", page)
         self.assertNotIn("<script", page)
@@ -134,6 +137,20 @@ class DashboardTests(unittest.TestCase):
             page = build_page(root)
         self.assertIn("FAILED", page)
         self.assertIn('badge fail', page)
+
+    def test_paired_dashboard_marks_missing_phase_evidence_unknown(self):
+        mode = {"application": {"median": 2.0}, "phases": {"ImagePullSeconds": None}}
+        report = {"pairs": [{"repeat": 1, "cold": mode, "template": mode, "application_median_delta": 0.0}],
+                  "confidence_interval_seconds": {}, "image_cache": "cold", "limitations": "Offline only",
+                  "complete": True}
+        page = dashboard.render_experiments({"experiments": {"paired-benchmark": report}})
+        self.assertIn("Workload image-cache arm: cold", page)
+        self.assertIn("<td>unknown</td>", page)
+        self.assertNotIn("0.0 (n=", page)
+        self.assertIn("not a cache hit", page)
+        del mode["phases"]
+        legacy = dashboard.render_experiments({"experiments": {"paired-benchmark": report}})
+        self.assertIn("<td>unknown</td>", legacy)
 
 
 if __name__ == "__main__":

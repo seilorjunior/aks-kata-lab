@@ -298,8 +298,26 @@ def render_experiments(data):
                  "template app median (s)": p["template"]["application"]["median"],
                  "delta (s)": p["application_median_delta"]} for p in report["pairs"]]
         interval = report["confidence_interval_seconds"]
+        phase_columns = ["SchedulingSeconds", "ImagePullSeconds", "SandboxStartSeconds", "ContainerToReadySeconds"]
+        phase_rows = []
+        for pair in report["pairs"]:
+            for mode in ("cold", "template"):
+                phases = pair[mode].get("phases", {})
+                row = {"pair": pair["repeat"], "guest mode": mode}
+                for column in phase_columns:
+                    summary = phases.get(column)
+                    row[column] = f'{summary["median"]} (n={summary["n"]})' if summary else "unknown"
+                phase_rows.append(row)
         parts.append('<section><h2>Paired application-ready benchmarks</h2>'
                      + table(rows, ["pair", "cold app median (s)", "template app median (s)", "delta (s)"])
+                     + f'<p class="meta">Workload image-cache arm: {esc(report.get("image_cache", "unknown"))}. '
+                       'Cold/template denotes guest-template state, not image-cache state.</p>'
+                     + '<h3>Startup phase medians (seconds; observed sample counts)</h3>'
+                     + table(phase_rows, ["pair", "guest mode", *phase_columns])
+                     + '<p class="meta">SandboxStartSeconds includes guest boot plus runtime/container setup, not '
+                       'guest boot alone. ContainerToReadySeconds ends at HTTP readiness. Unknown pull evidence '
+                       'is not a cache hit; dependent sandbox timings are also unknown. '
+                       'Application timings above include CLI/probe overhead.</p>'
                      + f'<p class="meta">95% paired interval (s): {esc(interval.get("low"))} to {esc(interval.get("high"))}. '
                        f'{esc(interval.get("reason", interval.get("method", "")))}</p>'
                      + f'<p class="caution">{esc(report["limitations"])} Complete: {esc(report["complete"])}</p></section>')

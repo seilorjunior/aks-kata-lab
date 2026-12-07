@@ -391,7 +391,7 @@ def phase_timings(pod, events):
     """Split creation -> Ready into scheduling, image pull, sandbox start and container->Ready.
 
     Sandbox start still contains guest VM boot plus runtime/container setup; Kubernetes does not expose them separately.
-    A missing Pulling/Pulled pair (image already cached) yields 0 pull time; missing timestamps yield None.
+    Only an explicit cached-image event yields 0 pull time; missing or ambiguous evidence yields None.
     """
     status = pod["status"]
     created = parse_time(pod["metadata"]["creationTimestamp"])
@@ -404,14 +404,19 @@ def phase_timings(pod, events):
     scheduled, ready = condition("PodScheduled"), condition("Ready")
     running = (status.get("containerStatuses") or [{}])[0].get("state", {}).get("running", {}).get("startedAt")
     running = parse_time(running) if running else None
-    pull = 0.0
+    pull = None
     pulled = [e for e in events if e.get("reason") == "Pulled"]
     pulling = [e for e in events if e.get("reason") == "Pulling"]
-    if pulled and pulling:
-        pull = pulled_seconds(pulled[0].get("message"))
-        if pull is None:
+    if (len(pulled) == 1 and len(pulling) <= 1 and pulled[0].get("count", 1) == 1
+            and all(e.get("count", 1) == 1 for e in pulling)):
+        message = pulled[0].get("message", "")
+        if "already present on machine" in message and not pulling:
+            pull = 0.0
+        else:
+            pull = pulled_seconds(message)
+        if pull is None and len(pulling) == 1 and pulling[0].get("count", 1) == 1:
             start, end = event_time(pulling[0]), event_time(pulled[0])
-            pull = (end - start).total_seconds() if start and end else None
+            pull = (end - start).total_seconds() if start and end and end >= start else None
 
     def gap(end, start):
         return None if end is None or start is None else round((end - start).total_seconds(), 6)

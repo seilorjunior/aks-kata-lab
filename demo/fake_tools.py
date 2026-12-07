@@ -160,7 +160,8 @@ class FakeRunner:
                 self.cached_images = set()
             image = record["pod"]["spec"]["containers"][0]["image"]
             if image in self.cached_images:
-                return Result(json.dumps({"items": []}))
+                return Result(json.dumps({"items": [
+                    {"reason": "Pulled", "message": f'Container image "{image}" already present on machine'}]}))
             self.cached_images.add(image)
             return Result(json.dumps({"items": [
                 {"reason": "Pulling", "lastTimestamp": iso(record["created"] + 0.2)},
