@@ -262,6 +262,38 @@ class PairedBenchmarkTests(ExperimentCase):
         self.assertEqual(report["confidence_interval_seconds"]["method"].split(";")[0],
                          "95% percentile bootstrap of mean paired pool-median differences")
 
+    def test_phase_columns_and_cold_image_arm(self):
+        runner = FakeRunner()
+        code, out = self.run_experiment("paired-benchmark", runner, "--repeats", "3", "--iterations", "3", "--cold-image")
+        self.assertEqual(code, 0, out)
+        report = self.latest("paired-benchmark")
+        self.assertEqual(report["image_cache"], "cold")
+        self.assertIn("ImagePullSeconds", report["pairs"][0]["cold"]["phases"])
+        evictions = [c for c in runner.calls if "kube-system" in c and "create" in c]
+        self.assertTrue(evictions)
+        self.assertEqual(runner.pods, {})
+        path = next(self.results.glob("cold-*-pair-*.csv"))
+        with path.open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual({r["ImageCache"] for r in rows}, {"cold"})
+        self.assertTrue(all(r["SchedulingSeconds"] != "" and r["ContainerToReadySeconds"] != "" for r in rows))
+
+    def test_phase_timings_split_pull_from_sandbox_start(self):
+        pod = {"metadata": {"creationTimestamp": "2026-01-01T00:00:00Z"}, "status": {
+            "conditions": [{"type": "PodScheduled", "status": "True", "lastTransitionTime": "2026-01-01T00:00:01Z"},
+                           {"type": "Ready", "status": "True", "lastTransitionTime": "2026-01-01T00:00:10Z"}],
+            "containerStatuses": [{"state": {"running": {"startedAt": "2026-01-01T00:00:09Z"}}}]}}
+        events = [{"reason": "Pulling", "lastTimestamp": "2026-01-01T00:00:01Z"},
+                  {"reason": "Pulled", "lastTimestamp": "2026-01-01T00:00:04Z",
+                   "message": 'Successfully pulled image "x" in 1m2.5s (1m3s including waiting)'}]
+        cold = experiments.phase_timings(pod, events)
+        self.assertEqual(cold["ImagePullSeconds"], 62.5)
+        self.assertEqual(cold["SandboxStartSeconds"], 0.0)
+        warm = experiments.phase_timings(pod, [])
+        self.assertEqual((warm["SchedulingSeconds"], warm["ImagePullSeconds"], warm["SandboxStartSeconds"],
+                          warm["ContainerToReadySeconds"]), (1.0, 0.0, 8.0, 1.0))
+        self.assertEqual(experiments.pulled_seconds('pulled in 350ms (x)'), 0.35)
+
     def test_repeated_node_identity_refuses_independent_pool_comparison(self):
         runner = FakeRunner()
         original = runner._get

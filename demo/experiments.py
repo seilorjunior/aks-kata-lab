@@ -8,14 +8,15 @@ from contextlib import contextmanager
 import csv
 import json
 import os
+import re
 import sys
 import time
 import uuid
 import urllib.parse
 import urllib.request
 
-from labkit import (DEMO_DIR, Lab, LabError, SANDBOX_LABEL, add_common_arguments, cpu_millis, memory_mib, paired_interval, stats,
-                    timestamp, write_result)
+from labkit import (DEMO_DIR, Lab, LabError, SANDBOX_LABEL, add_common_arguments, cpu_millis, memory_mib, paired_interval,
+                    parse_time, stats, timestamp, write_result)
 
 
 def last_json(text):
@@ -369,12 +370,93 @@ def initialize_pool_template(lab, args, pool):
                     ns="kube-system")
 
 
+PHASE_COLUMNS = ["SchedulingSeconds", "ImagePullSeconds", "SandboxStartSeconds", "ContainerToReadySeconds"]
+PULLED_DURATION = re.compile(r"\bin (?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?")
+
+
+def event_time(event):
+    value = event.get("eventTime") or event.get("lastTimestamp") or event.get("firstTimestamp")
+    return parse_time(value) if value else None
+
+
+def pulled_seconds(message):
+    match = PULLED_DURATION.search(message or "")
+    if not match or not any(match.groups()):
+        return None
+    minutes, seconds, millis = (float(g) if g else 0.0 for g in match.groups())
+    return minutes * 60 + seconds + millis / 1000
+
+
+def phase_timings(pod, events):
+    """Split creation -> Ready into scheduling, image pull, sandbox start and container->Ready.
+
+    Sandbox start still contains guest VM boot plus runtime/container setup; Kubernetes does not expose them separately.
+    A missing Pulling/Pulled pair (image already cached) yields 0 pull time; missing timestamps yield None.
+    """
+    status = pod["status"]
+    created = parse_time(pod["metadata"]["creationTimestamp"])
+
+    def condition(kind):
+        found = next((c["lastTransitionTime"] for c in status["conditions"]
+                      if c["type"] == kind and c["status"] == "True"), None)
+        return parse_time(found) if found else None
+
+    scheduled, ready = condition("PodScheduled"), condition("Ready")
+    running = (status.get("containerStatuses") or [{}])[0].get("state", {}).get("running", {}).get("startedAt")
+    running = parse_time(running) if running else None
+    pull = 0.0
+    pulled = [e for e in events if e.get("reason") == "Pulled"]
+    pulling = [e for e in events if e.get("reason") == "Pulling"]
+    if pulled and pulling:
+        pull = pulled_seconds(pulled[0].get("message"))
+        if pull is None:
+            start, end = event_time(pulling[0]), event_time(pulled[0])
+            pull = (end - start).total_seconds() if start and end else None
+
+    def gap(end, start):
+        return None if end is None or start is None else round((end - start).total_seconds(), 6)
+
+    start_gap = gap(running, scheduled)
+    return dict(zip(PHASE_COLUMNS, [
+        gap(scheduled, created),
+        None if pull is None else round(pull, 6),
+        None if start_gap is None or pull is None else round(max(start_gap - pull, 0.0), 6),
+        gap(ready, running)]))
+
+
+def pod_events(lab, name):
+    result = lab.kubectl("get", "events", "--field-selector", f"involvedObject.name={name}", "-o", "json")
+    return json.loads(result.stdout).get("items", [])
+
+
+EVICT_IMAGE = "mcr.microsoft.com/azurelinux/base/core:3.0@sha256:d0364d7a968b9f88631fd0c84b007339d9598b5fcdb2e9bfda0a8c898f7ba742"
+
+
+def evict_image(lab, node, image_ref, name):
+    """Remove the workload image from the node's runtime cache so the next pod must pull it again."""
+    script = ("nsenter --target=1 --mount --uts --ipc --net --pid --root=/proc/1/root --wd=/ -- /bin/bash -c "
+              f"'crictl rmi {image_ref} || ! crictl inspecti {image_ref} >/dev/null 2>&1'")
+    pod = {"apiVersion": "v1", "kind": "Pod",
+           "metadata": {"name": name, "namespace": "kube-system", "labels": {"app.kubernetes.io/part-of": "kata-v2-lab"}},
+           "spec": {"restartPolicy": "Never", "hostPID": True, "automountServiceAccountToken": False,
+                    "nodeSelector": {"kubernetes.io/hostname": node}, "tolerations": [COLD_TOLERATION],
+                    "containers": [{"name": "evict", "image": EVICT_IMAGE, "command": ["/bin/bash", "-ec", script],
+                                    "securityContext": {"privileged": True, "runAsUser": 0}}]}}
+    try:
+        lab.kubectl("create", "-f", "-", ns="kube-system", input_text=json.dumps(pod))
+        lab.kubectl("wait", "--for=jsonpath={.status.phase}=Succeeded", f"pod/{name}", "--timeout=180s",
+                    ns="kube-system", timeout=240)
+    finally:
+        lab.kubectl("delete", "pod", name, "--ignore-not-found", "--wait=true", ns="kube-system")
+
+
 def paired_samples(lab, args, node, image, repeat, mode):
+    cold_image = getattr(args, "cold_image", False)
     path = args.results / f"{mode}-{timestamp()}-pair-{repeat:02d}.csv"
     args.results.mkdir(parents=True, exist_ok=True)
     rows = []
     with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=CSV_HEADER + ["ApplicationClientSeconds", "Readiness"])
+        writer = csv.DictWriter(stream, fieldnames=CSV_HEADER + ["ApplicationClientSeconds", "Readiness", "ImageCache", *PHASE_COLUMNS])
         writer.writeheader()
         for iteration in range(args.iterations + 1):
             name = f"pair-{mode}-{repeat}-{iteration}"
@@ -384,6 +466,8 @@ def paired_samples(lab, args, node, image, repeat, mode):
             pod["spec"]["containers"][0]["readinessProbe"] = {
                 "exec": {"command": ["python", "-B", "-c", HEALTH_CODE]},
                 "periodSeconds": 1, "timeoutSeconds": 3, "failureThreshold": 300}
+            if cold_image:
+                evict_image(lab, node, pod["spec"]["containers"][0]["image"], f"evict-{mode}-{repeat}-{iteration}")
             started = lab.now()
             try:
                 lab.create(pod)
@@ -400,7 +484,9 @@ def paired_samples(lab, args, node, image, repeat, mode):
                     row = dict(zip(CSV_HEADER, [mode, iteration, node, info["metadata"]["creationTimestamp"], ready,
                                                 seconds, round(client, 6), image,
                                                 info["status"]["containerStatuses"][0]["imageID"], "python-paired-v1"]))
-                    row.update(ApplicationClientSeconds=round(application, 6), Readiness="python-http-v1")
+                    row.update(ApplicationClientSeconds=round(application, 6), Readiness="python-http-v1",
+                               ImageCache="cold" if cold_image else "warm",
+                               **phase_timings(info, pod_events(lab, name)))
                     writer.writerow(row)
                     stream.flush()
                     rows.append(row)
@@ -409,6 +495,7 @@ def paired_samples(lab, args, node, image, repeat, mode):
     return {"csv": path.name, "api": stats([r["Seconds"] for r in rows]),
             "client": stats([r["ClientSeconds"] for r in rows]),
             "application": stats([r["ApplicationClientSeconds"] for r in rows]),
+            "phases": {column: stats([r[column] for r in rows if r[column] is not None]) for column in PHASE_COLUMNS},
             "image_ids": sorted({r["ImageID"] for r in rows})}
 
 
@@ -444,6 +531,7 @@ def run_paired_benchmark(lab, args):
             interval = {"low": None, "high": None, "reason": "Container image IDs missing or differ across pool pairs; pooled interval refused."}
         write_result(args.results, "paired-benchmark", {
             "experiment": "paired-benchmark", "complete": complete, "pairs": pairs,
+            "image_cache": "cold" if getattr(args, "cold_image", False) else "warm",
             "pool_median_deltas": stats(deltas), "confidence_interval_seconds": interval,
             "limitations": "Cold precedes template on each node; order effects remain. Small pool count; "
                            "bootstrap interval is indicative, not proof. Client time includes kubectl/probe overhead."})
@@ -544,7 +632,7 @@ def build_parser():
     repeat_options = {"repeats": {"type": int, "choices": range(1, 6), "default": 1},
                       "iterations": {"type": int, "choices": range(3, 101), "default": 30}}
     add("cold-repeat", **repeat_options)
-    add("paired-benchmark", **repeat_options)
+    add("paired-benchmark", cold_image={"action": "store_true"}, **repeat_options)
     add("failure-recovery", recovery={"default": "safe", "choices": ["safe", "node"]})
     add("capacity", regions={"default": DEFAULT_REGIONS}, nodes={"type": int, "default": 2})
     add("agent-loop", provider={"default": "stub", "choices": ["stub", "openai"]})

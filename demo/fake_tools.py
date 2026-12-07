@@ -134,9 +134,12 @@ class FakeRunner:
         address = f"10.244.1.{record['created'] + 10}" if name.startswith("boundary-") else "10.244.1.5"
         item = {"metadata": dict(pod["metadata"], creationTimestamp=iso(record["created"]), uid=f"pod-{record['created']}"), "spec": pod["spec"],
                 "status": {"podIP": address, "phase": "Running" if scheduled else "Pending", "conditions": [],
-                           "containerStatuses": [{"imageID": "sha256:fake"}]}}
+                           "containerStatuses": [{"imageID": "sha256:fake", "state": {
+                               "running": {"startedAt": iso(record["created"] + self.ready_seconds - 0.5)}}}]}}
         if scheduled:
-            item["status"]["conditions"] = [{"type": "Ready", "status": "True",
+            item["status"]["conditions"] = [{"type": "PodScheduled", "status": "True",
+                                             "lastTransitionTime": iso(record["created"] + 0.1)},
+                                            {"type": "Ready", "status": "True",
                                              "lastTransitionTime": iso(record["created"] + self.ready_seconds)}]
             if name == "recovery-memory":
                 item["status"].update(phase="Failed", containerStatuses=[{
@@ -148,6 +151,21 @@ class FakeRunner:
 
     def _get(self, argv, namespace):
         kind = argv[0]
+        if kind == "events":
+            name = argv[argv.index("--field-selector") + 1].split("=", 1)[1]
+            record = self.pods.get(name)
+            if record is None or not record["pod"]["metadata"]["name"].startswith("pair-"):
+                return Result(json.dumps({"items": []}))
+            if getattr(self, "cached_images", None) is None:
+                self.cached_images = set()
+            image = record["pod"]["spec"]["containers"][0]["image"]
+            if image in self.cached_images:
+                return Result(json.dumps({"items": []}))
+            self.cached_images.add(image)
+            return Result(json.dumps({"items": [
+                {"reason": "Pulling", "lastTimestamp": iso(record["created"] + 0.2)},
+                {"reason": "Pulled", "lastTimestamp": iso(record["created"] + 0.6),
+                 "message": f'Successfully pulled image "{image}" in 400ms (400ms including waiting)'}]}))
         if kind == "pod":
             record = self.pods.get(argv[1])
             if record is None:
