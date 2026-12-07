@@ -115,6 +115,7 @@ class ReleaseTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         offline = (ROOT / ".github/workflows/offline-tests.yml").read_text()
         live = (ROOT / ".github/workflows/live-e2e.yml").read_text()
+        model_eval = (ROOT / ".github/workflows/model-eval.yml").read_text()
         self.assertIn("uses: ./.github/workflows/offline-tests.yml", workflow)
         self.assertIn("  workflow_dispatch:", offline)
         self.assertIn("needs: [validate-tag, offline]", workflow)
@@ -142,6 +143,15 @@ class ReleaseTests(unittest.TestCase):
         for assertion in ("apiServerAccessConfigured", "budgetAmountNonnegative", "budgetEmailRequired"):
             self.assertIn(f"expect_assert_failure {assertion}", live)
         self.assertIn("steps.azd_environment.outcome == 'success'", live)
+        self.assertIn("  workflow_call:", live)
+        for opt_in in ("include_isolation_boundaries", "include_safe_recovery",
+                       "include_node_recovery", "include_performance_study", "include_model_eval"):
+            self.assertIn(opt_in, live)
+        self.assertIn("live-azure-node-recovery", live)
+        self.assertIn("live-model-evaluation", live)
+        self.assertIn("uses: ./.github/workflows/live-e2e.yml", model_eval)
+        self.assertIn("include_model_eval: true", model_eval)
+        self.assertIn("LAB_LLM_API_KEY: ${{ secrets.LAB_LLM_API_KEY }}", live)
         for gate in ("test_*.py", "scripts/ps1/test-offline.ps1", "scripts/bash/test-offline.sh",
                      "bicep build infra/main.bicep", "$LASTEXITCODE", "PSScriptAnalyzer -RequiredVersion 1.24.0",
                      "version: 0.45.6", "version: v0.10.0"):

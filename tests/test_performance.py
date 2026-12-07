@@ -31,8 +31,10 @@ class PerformanceTests(unittest.TestCase):
         self.results = Path(directory.name)
 
     def run_study(self, runner, *extra):
+        if "--images" not in extra:
+            extra = (*extra, "--images", IMAGE)
         args = ["performance-study", "--kubeconfig", "k", "--results", str(self.results),
-                "--resource-group", "rg", "--cluster", "c", "--iterations", "3",
+                "--resource-group", "rg", "--cluster", "c", "--location", "eastus2", "--iterations", "3",
                 "--repeats", "1", "--parallel", "3", *extra]
         with contextlib.redirect_stdout(io.StringIO()):
             code = experiments.main(args, runner=runner)
@@ -61,6 +63,12 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(len({t["node_uid"] for t in report["trials"]}), 8)
         self.assertEqual(len(report["summary"]), 16)
         self.assertEqual(report["guest_boot"]["status"], "unmeasured")
+        self.assertRegex(report["provenance"]["commit_sha"], r"^[0-9a-f]{40}$")
+        self.assertEqual(report["environment"]["kubernetes_version"], "1.37.1")
+        self.assertEqual(report["environment"]["region"], "eastus2")
+        self.assertEqual(report["parameters"], {
+            "repeats": 1, "iterations": 3, "parallel": 3, "seed": 0, "images": [IMAGE],
+            "comparisons": "95% bootstrap over independent pool-pair median differences"})
         self.assertEqual(runner.pods, {})
         self.assertEqual(runner.pools, set())
         self.assertEqual(runner.daemonsets, {})
@@ -69,6 +77,19 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(len(rows), 48)
         self.assertEqual({r["GuestBootSeconds"] for r in rows}, {""})
         self.assertEqual({r["PullEvidence"] for r in rows}, {"cached", "pull-observed"})
+        self.assertTrue(all(r["CommitSHA"] == report["provenance"]["commit_sha"] for r in rows))
+        self.assertEqual({r["KubernetesVersion"] for r in rows}, {"1.37.1"})
+        self.assertEqual({r["Region"] for r in rows}, {"eastus2"})
+        self.assertEqual({r["VmSize"] for r in rows}, {"Standard_D4ads_v6"})
+        self.assertEqual({r["NodeImage"] for r in rows}, {"AKSAzureLinux-V3gen2-202611.13.0"})
+        self.assertEqual({r["Repeats"] for r in rows}, {"1"})
+        self.assertEqual({r["Iterations"] for r in rows}, {"3"})
+        self.assertEqual({r["Parallel"] for r in rows}, {"3"})
+        self.assertEqual({r["Seed"] for r in rows}, {"0"})
+        self.assertEqual({r["Images"] for r in rows}, {json.dumps([IMAGE], separators=(",", ":"))})
+        self.assertEqual({r["EventSHA"] for r in rows}, {report["provenance"]["event_sha"] or ""})
+        self.assertEqual({r["RunID"] for r in rows}, {report["provenance"]["run_id"] or ""})
+        self.assertEqual({r["RunAttempt"] for r in rows}, {report["provenance"]["run_attempt"] or ""})
         for trial in report["trials"]:
             self.assertEqual(trial["probe_calibration"]["exec_roundtrip_seconds"]["n"], 5)
             for load in trial["loads"]:

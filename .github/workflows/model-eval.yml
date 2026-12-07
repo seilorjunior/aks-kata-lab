@@ -1,0 +1,27 @@
+name: Protected real-model evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      location:
+        description: Azure region for the disposable lab
+        type: string
+        required: true
+        default: eastus2
+      iterations:
+        description: Smoke-test samples (3-100)
+        type: string
+        required: true
+        default: '3'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  evaluate:
+    uses: ./.github/workflows/live-e2e.yml
+    with:
+      location: ${{ inputs.location }}
+      iterations: ${{ inputs.iterations }}
+      include_model_eval: true

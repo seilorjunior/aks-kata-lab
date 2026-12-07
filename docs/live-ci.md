@@ -1,9 +1,9 @@
 # Live end-to-end workflow (manual, costs money)
 
 [.github/workflows/live-e2e.yml](../.github/workflows/live-e2e.yml) runs the **real** lab on Azure with the Bash scripts:
-`azd provision`, `smoke`, the dashboard, then `azd down` plus a safety net that deletes the resource group only when
-the recorded subscription, environment, resource name, ownership token and both ownership tags match.
-It starts only when you click **Run workflow** and the `live-azure` environment approves.
+`azd provision`, `smoke`, optional explicitly selected experiments, the dashboard, then `azd down` plus a safety net
+that deletes the resource group only when the recorded subscription, environment, resource name, ownership token and
+both ownership tags match. It starts only when you click **Run workflow** and the selected protected environment approves.
 Optionally it also runs weekly (Monday 05:17 UTC) to catch preview, quota, or node-image drift, but only when the repository
 variable `LIVE_E2E_SCHEDULED` is `true`; `LIVE_E2E_LOCATION` selects the region (default `eastus2`). Each scheduled run
 bills like a manual one and still waits for `live-azure` approval. A read-only `doctor` step runs before provisioning.
@@ -21,7 +21,8 @@ bills like a manual one and still waits for `live-azure` approval. A read-only `
    the `Capacity` action first.
 2. **Transfer the repository to a GitHub organization** before configuring OIDC. Create an organization runner group named
    `live-e2e-fixed-egress`; restrict it to this repository and only
-   `<org>/aks-kata-lab/.github/workflows/live-e2e.yml@refs/heads/main`; protect `main`. Register a dedicated Linux
+   `<org>/aks-kata-lab/.github/workflows/live-e2e.yml@refs/heads/main` and
+   `<org>/aks-kata-lab/.github/workflows/model-eval.yml@refs/heads/main`; protect `main`. Register a dedicated Linux
    self-hosted runner in that group with the label `kata-live-egress`, give it a stable outbound IPv4 address, and
    install `jq` and `kubectl`. Do not share it with untrusted workloads. This restriction is required because the
    repository is public: untrusted pull-request workflows must not be able to target the runner.
@@ -39,6 +40,15 @@ bills like a manual one and still waits for `live-azure` approval. A read-only `
    a JSON array of CIDRs matching the runner's stable egress, for example `["203.0.113.10/32"]` (replace the
    documentation-only address). The workflow rejects an empty or non-string JSON array and always disables
    unrestricted API access; provisioning validates CIDR syntax. The job is skipped while `AZURE_CLIENT_ID` is empty.
+7. **Protect the optional experiments separately.** Create `live-azure-node-recovery` and `live-model-evaluation`
+   environments with required reviewers. Add Azure federated credentials for the subjects
+   `repo:<org>/aks-kata-lab:environment:live-azure-node-recovery` and
+   `repo:<org>/aks-kata-lab:environment:live-model-evaluation` (the normal live workflow continues to use
+   `repo:<org>/aks-kata-lab:environment:live-azure`). The environments use the same Azure variables and restricted
+   runner; keep their approvals distinct.
+8. **Configure model endpoint access only in `live-model-evaluation`.** Set `LAB_LLM_ENDPOINT`, `LAB_LLM_AUTH`,
+   `LAB_LLM_MODEL` as environment variables and `LAB_LLM_API_KEY` as an environment secret. Do not store the key as a
+   repository or organization-wide secret.
 
 ## What a run does
 
@@ -48,6 +58,12 @@ bills like a manual one and still waits for `live-azure` approval. A read-only `
 - Uses Azure's deployment validation API to check that the Bicep API-access and budget assertions reject invalid inputs.
   This step validates the compiled template only; it does not deploy resources.
 - Runs `bash scripts/bash/lab.sh smoke` (optionally `--include-template`) and builds the dashboard.
+- Optional dispatch inputs run pod-boundary checks, safe recovery, or the randomized performance study. The performance
+  study creates 24 billable pools for its default image. Node recovery creates/replaces temporary pools and requires
+  the separate `live-azure-node-recovery` environment approval.
+- [Protected real-model evaluation](../.github/workflows/model-eval.yml) calls this workflow with only the two bundled
+  synthetic tasks. It uses `live-model-evaluation`; model credentials are exposed only for endpoint validation and the
+  model request step. Do not combine model evaluation with node recovery.
 - Uploads `results/` as an artifact. It does **not** upload `.lab/` (kubeconfig, ownership token) or `.azure/`.
 - Always attempts teardown with `azd down --force --purge`. The [cleanup helper](../demo/cleanup.py) then confirms
   the group is absent or deletes only the recorded owned group and polls for absence. Azure API errors are failures,

@@ -8,7 +8,7 @@ trap 'rm -rf -- "$temporary_root"' EXIT
 mkdir -p "$temporary_root/scripts/bash" "$temporary_root/demo"
 cp -- "$root/scripts/bash/lab.sh" "$temporary_root/scripts/bash/lab.sh"
 cp -- "$root/lab.config.json" "$temporary_root/lab.config.json"
-cp -- "$root/demo/scenarios.py" "$root/demo/fixtures.json" "$root/demo/coding-task.py" \
+cp -- "$root/demo/scenarios.py" "$root/demo/fixtures.json" "$root/demo/api-access-contract.json" "$root/demo/coding-task.py" \
     "$root/demo/expected.json" "$root/demo/check_expected.py" "$root/demo/dashboard.py" \
     "$root/demo/labkit.py" "$root/demo/experiments.py" "$root/demo/agent_loop.py" "$root/demo/fake_tools.py" \
     "$root/demo/security-checks.py" "$root/demo/blast-radius.py" "$temporary_root/demo/"
@@ -197,26 +197,33 @@ if grep -Eq '^az (feature register|provider register|group create)|^azd ' "$KATA
 fi
 KATA_TEST_FREE_CORES=4 expect_failure 'Doctor found blocking problems' bash "$lab" doctor
 KATA_TEST_CLI=2.79.0 expect_failure 'Doctor found blocking problems' bash "$lab" doctor
-jq '.ApiServerAuthorizedIpRanges=["0.0.0.0/0"]' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
-mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
-: > "$KATA_TEST_LOG"
-expect_failure 'do not use 0.0.0.0/0' bash "$lab" prepare-provision --yes
-[[ ! -s "$KATA_TEST_LOG" && ! -f "$temporary_root/.lab/state.json" ]]
-jq '.ApiServerAuthorizedIpRanges=[]' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
-mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
-expect_failure 'Unrestricted AKS API access is disabled' bash "$lab" prepare-provision --yes
-jq '.AllowUnrestrictedApiServer=true' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
-mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
-: > "$KATA_TEST_LOG"
-bash "$lab" prepare-provision --yes
-jq -e '.Subscription == "offline-subscription" and .Location == "eastus2"' "$temporary_root/.lab/state.json" >/dev/null
-grep -q ' env set AZURE_SUBSCRIPTION_ID offline-subscription ' "$KATA_TEST_LOG"
-grep -q ' env set AZURE_LOCATION eastus2 ' "$KATA_TEST_LOG"
-grep -Fq 'env set KATA_API_SERVER_AUTHORIZED_IP_RANGES []' "$KATA_TEST_LOG"
-grep -Fq 'env set KATA_ALLOW_UNRESTRICTED_API_SERVER true' "$KATA_TEST_LOG"
-export AZURE_SUBSCRIPTION_ID=offline-subscription
-export AZURE_LOCATION=eastus2
-bash "$lab" finalize-cleanup
+while IFS= read -r test_case; do
+    ranges="$(jq -c '.ranges' <<< "$test_case")"
+    unrestricted="$(jq -r '.allow_unrestricted' <<< "$test_case")"
+    valid="$(jq -r '.valid' <<< "$test_case")"
+    jq --argjson ranges "$ranges" --argjson unrestricted "$unrestricted" \
+        '.ApiServerAuthorizedIpRanges=$ranges | .AllowUnrestrictedApiServer=$unrestricted' \
+        "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
+    mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
+    : > "$KATA_TEST_LOG"
+    if [[ "$valid" == true ]]; then
+        unset AZURE_SUBSCRIPTION_ID AZURE_LOCATION
+        bash "$lab" prepare-provision --yes
+        jq -e '.Subscription == "offline-subscription" and .Location == "eastus2"' \
+            "$temporary_root/.lab/state.json" >/dev/null
+        grep -q ' env set AZURE_SUBSCRIPTION_ID offline-subscription ' "$KATA_TEST_LOG"
+        grep -q ' env set AZURE_LOCATION eastus2 ' "$KATA_TEST_LOG"
+        grep -Fq "env set KATA_API_SERVER_AUTHORIZED_IP_RANGES $ranges" "$KATA_TEST_LOG"
+        grep -Fq "env set KATA_ALLOW_UNRESTRICTED_API_SERVER $unrestricted" "$KATA_TEST_LOG"
+        export AZURE_SUBSCRIPTION_ID=offline-subscription
+        export AZURE_LOCATION=eastus2
+        bash "$lab" finalize-cleanup
+    else
+        expected="$(jq -r '.expected_error' <<< "$test_case")"
+        expect_failure "$expected" bash "$lab" prepare-provision --yes
+        [[ ! -s "$KATA_TEST_LOG" && ! -f "$temporary_root/.lab/state.json" ]]
+    fi
+done < <(jq -c '.cases[]' "$temporary_root/demo/api-access-contract.json")
 jq '.ApiServerAuthorizedIpRanges=["auto"]' "$temporary_root/lab.config.json" > "$temporary_root/lab.config.json.new"
 mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
 export AZURE_SUBSCRIPTION_ID=offline-subscription
