@@ -5,6 +5,8 @@ These actions go beyond the smoke test. Each one runs through the shared, unit-t
 approval prompt, the recorded lab state, and the runtime/ownership checks first; the Python code then talks to
 `kubectl` and `az`. Results are written to `results/<experiment>-<timestamp>.json` and appear on the
 [dashboard](../README.md#dashboard).
+For standalone synthetic multi-agent examples and their evaluation metrics, see
+[agent-evaluation.md](agent-evaluation.md); that suite uses fake read-only tools and no cluster.
 
 **Reference run:** one disposable cluster in `eastus2`, Kubernetes 1.37, Azure Linux Kata node image
 `202611.13.0`, two `Standard_D4ads_v6` nodes, run on 2026-12-04. Historical findings below apply to that one
