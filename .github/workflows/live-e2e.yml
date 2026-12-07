@@ -224,6 +224,14 @@ jobs:
             'budgetAmount="50"' 'budgetContactEmail=""'
           expect_assert_failure foundryEnabledValid \
             'apiServerAuthorizedIpRangesJson="[\"203.0.113.10/32\"]"' 'foundryEnabled="yes"'
+          expect_assert_failure foundryLocalAuthValid \
+            'apiServerAuthorizedIpRangesJson="[\"203.0.113.10/32\"]"' 'foundryDisableLocalAuth="maybe"'
+          expect_assert_failure foundrySkuAllowed \
+            'apiServerAuthorizedIpRangesJson="[\"203.0.113.10/32\"]"' \
+            'foundryEnabled="true"' 'foundrySkuName="Standard"'
+          expect_assert_failure foundryCapacityRange \
+            'apiServerAuthorizedIpRangesJson="[\"203.0.113.10/32\"]"' \
+            'foundryEnabled="true"' 'foundryCapacity="11"'
 
       - name: Doctor (read-only preflight; catches preview or quota drift before spending)
         run: bash scripts/bash/lab.sh doctor

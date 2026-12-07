@@ -25,6 +25,8 @@ param foundryModelVersion string = ''
 param foundrySkuName string = ''
 @description('Optional model deployment capacity; defaults to 1 when Foundry is enabled.')
 param foundryCapacity string = ''
+@description('Set to true to disable API-key authentication and require Entra ID.')
+param foundryDisableLocalAuth string = ''
 
 var tags = {
   'azd-env-name': environmentName
@@ -38,13 +40,16 @@ var selectedFoundryModelName = empty(foundryModelName) ? 'gpt-4o-mini' : foundry
 var selectedFoundryModelVersion = empty(foundryModelVersion) ? '2024-07-18' : foundryModelVersion
 var selectedFoundrySkuName = empty(foundrySkuName) ? 'GlobalStandard' : foundrySkuName
 var selectedFoundryCapacity = empty(foundryCapacity) ? 1 : int(foundryCapacity)
+var disableFoundryLocalAuth = toLower(foundryDisableLocalAuth) == 'true'
 var foundryAccountName = 'katafoundry${uniqueString(subscription().id, resourceGroupName)}'
 
 assert apiServerAccessConfigured = length(apiServerAuthorizedIpRanges) > 0 || allowUnrestrictedApiServer
 assert budgetAmountNonnegative = budgetLimit >= 0
 assert budgetEmailRequired = budgetLimit == 0 || !empty(budgetContactEmail)
 assert foundryEnabledValid = empty(foundryEnabled) || contains(['true', 'false'], toLower(foundryEnabled))
-assert foundryCapacityPositive = selectedFoundryCapacity > 0
+assert foundryLocalAuthValid = empty(foundryDisableLocalAuth) || contains(['true', 'false'], toLower(foundryDisableLocalAuth))
+assert foundrySkuAllowed = !deployFoundry || selectedFoundrySkuName == 'GlobalStandard'
+assert foundryCapacityRange = !deployFoundry || (selectedFoundryCapacity >= 1 && selectedFoundryCapacity <= 10)
 
 resource resourceGroup 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: resourceGroupName
@@ -80,11 +85,13 @@ module foundry './foundry.bicep' = if (deployFoundry) {
     modelVersion: selectedFoundryModelVersion
     skuName: selectedFoundrySkuName
     capacity: selectedFoundryCapacity
+    disableLocalAuth: disableFoundryLocalAuth
   }
 }
 
 output AZURE_RESOURCE_GROUP string = resourceGroup.name
 output AZURE_AKS_CLUSTER_NAME string = aks.outputs.clusterName
 output AZURE_FOUNDRY_ACCOUNT_NAME string = deployFoundry ? foundry.outputs.accountName : ''
+output AZURE_FOUNDRY_PROJECT_NAME string = deployFoundry ? foundry.outputs.projectName : ''
 output AZURE_FOUNDRY_DEPLOYMENT_NAME string = deployFoundry ? foundry.outputs.deploymentName : ''
 output AZURE_FOUNDRY_MODEL_NAME string = deployFoundry ? foundry.outputs.modelName : ''
