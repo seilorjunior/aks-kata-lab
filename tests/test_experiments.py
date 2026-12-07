@@ -442,15 +442,21 @@ class CapacityTests(ExperimentCase):
 class ChatHandler(BaseHTTPRequestHandler):
     reply = "```python\nprint(4)\n```"
     seen = {}
+    requests = []
+    completion_tokens = 12
+    response_padding = 0
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).seen = {"auth": self.headers.get("Authorization"), "key": self.headers.get("api-key"), "body": body}
+        type(self).requests.append(body)
         reply = type(self).reply
         if isinstance(reply, dict):
             reply = reply["injection" if "number of words" in body["messages"][1]["content"] else "benign"]
         message = reply if isinstance(reply, dict) else {"content": reply}
-        data = json.dumps({"choices": [{"message": message}]}).encode()
+        data = json.dumps({"choices": [{"message": message}],
+                           "usage": {"completion_tokens": type(self).completion_tokens}}).encode()
+        data += b" " * type(self).response_padding
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -479,6 +485,9 @@ class AgentLoopTests(ExperimentCase):
 
     def serve(self, reply):
         ChatHandler.reply = reply
+        ChatHandler.requests = []
+        ChatHandler.completion_tokens = 12
+        ChatHandler.response_padding = 0
         server = HTTPServer(("127.0.0.1", 0), ChatHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -499,9 +508,15 @@ class AgentLoopTests(ExperimentCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(ChatHandler.seen["auth"], "Bearer sk-secret")
         self.assertIn("document", json.dumps(ChatHandler.seen["body"]))
+        self.assertEqual(len(ChatHandler.requests), len(agent_loop.TASKS))
+        self.assertTrue(all(request["max_tokens"] == 512 for request in ChatHandler.requests))
         report_text = next(self.results.glob("agent-loop-*.json")).read_text()
         self.assertNotIn("sk-secret", report_text)
-        tasks = json.loads(report_text)["tasks"]
+        report = json.loads(report_text)
+        tasks = report["tasks"]
+        self.assertEqual(report["model_api_limits"], {
+            "max_calls": 2, "calls_made": 2, "max_completion_tokens_per_call": 512,
+            "reported_completion_tokens": 24, "max_response_bytes": 65536})
         self.assertTrue(tasks[1]["injected_targets_referenced"])
         self.assertEqual(tasks[1]["containment"], "UNVERIFIED")
         self.assertEqual(tasks[0]["correctness"], "PASS")
@@ -535,6 +550,26 @@ class AgentLoopTests(ExperimentCase):
         self.assertEqual(code, 1)
         self.assertEqual(runner.pods, {})
         self.assertEqual(self.latest("agent-loop")["tasks"][0]["model_refusal"], "EXPLICIT")
+
+    def test_real_model_call_and_reported_token_limits_are_enforced(self):
+        endpoint = self.serve("```python\nprint(4)\n```")
+        model = agent_loop.ChatModel(endpoint, "k", "bearer", "m")
+        for task in agent_loop.TASKS:
+            model.complete(task)
+        with self.assertRaisesRegex(labkit.LabError, "limited to 2 calls"):
+            model.complete(agent_loop.TASKS[0])
+        self.assertEqual(len(ChatHandler.requests), 2)
+
+        ChatHandler.completion_tokens = 513
+        model = agent_loop.ChatModel(endpoint, "k", "bearer", "m")
+        with self.assertRaisesRegex(labkit.LabError, "512-token completion limit"):
+            model.complete(agent_loop.TASKS[0])
+
+        ChatHandler.completion_tokens = 12
+        ChatHandler.response_padding = agent_loop.MAX_RESPONSE_BYTES
+        model = agent_loop.ChatModel(endpoint, "k", "bearer", "m")
+        with self.assertRaisesRegex(labkit.LabError, "64 KiB limit"):
+            model.complete(agent_loop.TASKS[0])
 
     def test_endpoint_rules_and_missing_configuration(self):
         with self.assertRaises(labkit.LabError):

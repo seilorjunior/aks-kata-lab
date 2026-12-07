@@ -2,15 +2,17 @@
 import csv
 from datetime import datetime, timezone
 import json
+import os
 import random
 import re
 import shlex
+import subprocess
 import sys
 import uuid
 
 from experiments import (COLD_TOLERATION, EVICT_IMAGE, HEALTH_CODE, PHASE_COLUMNS, initialize_pool_template,
                          is_ready, phase_timings, pod_events, temporary_pool)
-from labkit import LabError, paired_interval, parse_time, stats, write_result
+from labkit import DEMO_DIR, LabError, paired_interval, parse_time, stats, write_result
 
 
 IMAGE_REF = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}")
@@ -34,9 +36,32 @@ CALIBRATION_CODE = (
     "assert r.status==200; r.read(); "
     "print(json.dumps({'http_seconds':time.perf_counter()-started}))"
 )
-COLUMNS = ["Trial", "Batch", "Mode", "ImageCache", "Probe", "Image", "ImageID", "Node", "Pod", "Ready",
+COLUMNS = ["CommitSHA", "EventSHA", "WorktreeDirty", "RunID", "RunAttempt", "Region", "KubernetesVersion", "VmSize",
+           "NodeImage", "Repeats", "Iterations", "Parallel", "Seed", "Images",
+           "Trial", "Batch", "Mode", "ImageCache", "Probe", "Image", "ImageID", "Node", "Pod", "Ready",
            "Failure", "Seconds", "ApplicationInitSeconds", "SandboxReadySeconds", "GuestBootSeconds",
            "PullEvidence", "Harness", *PHASE_COLUMNS]
+
+
+def repository_provenance():
+    repo = DEMO_DIR.parent
+    revision = None
+    dirty = None
+    try:
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=False, timeout=5)
+        if head.returncode == 0:
+            revision = head.stdout.strip() or None
+            status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+                                    capture_output=True, text=True, check=False, timeout=5)
+            if status.returncode == 0:
+                dirty = bool(status.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {"commit_sha": revision or os.environ.get("GITHUB_SHA") or None,
+            "event_sha": os.environ.get("GITHUB_SHA") or None,
+            "worktree_dirty": dirty, "run_id": os.environ.get("GITHUB_RUN_ID") or None,
+            "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT") or None}
 
 
 def study_images(text, default):
@@ -230,6 +255,14 @@ def sample_batch(lab, trial, batch, size, writer, stream):
                                     if c.get("status") != "True") or pod["status"].get("phase", "unknown")
             events = pod_events(lab, name)
             row = {"Trial": trial["id"], "Batch": batch["index"], "Mode": trial["mode"],
+                   "CommitSHA": trial["commit_sha"] or "", "WorktreeDirty": trial["worktree_dirty"],
+                   "EventSHA": trial["event_sha"] or "",
+                   "RunID": trial["run_id"] or "", "RunAttempt": trial["run_attempt"] or "",
+                   "Region": trial["region"],
+                   "KubernetesVersion": trial["kubernetes_version"], "VmSize": trial["vm_size"],
+                   "NodeImage": trial["node_image"], "Repeats": trial["repeats"],
+                   "Iterations": trial["iterations"], "Parallel": trial["parallel"], "Seed": trial["seed"],
+                   "Images": json.dumps(trial["images"], separators=(",", ":")),
                    "ImageCache": trial["cache"], "Probe": trial["probe"], "Image": trial["image"],
                    "ImageID": (pod["status"].get("containerStatuses") or [{}])[0].get("imageID", ""),
                    "Node": trial["node"], "Pod": name, "Ready": ready, "Failure": failure, "Seconds": seconds,
@@ -330,10 +363,16 @@ def run_study(lab, args):
     images = study_images(args.images, template["spec"]["containers"][0]["image"])
     plan = trial_plan(images, args.repeats, args.seed)
     identity = uuid.uuid4().hex[:8]
+    provenance = repository_provenance()
     args.results.mkdir(parents=True, exist_ok=True)
     report = {"experiment": "performance-study", "harness": "python-study-v1", "complete": False, "passed": False,
+              "provenance": provenance,
+              "parameters": {"repeats": args.repeats, "iterations": args.iterations, "parallel": args.parallel,
+                             "seed": args.seed, "images": images,
+                             "comparisons": "95% bootstrap over independent pool-pair median differences"},
               "seed": args.seed, "planned_pools": len(plan), "trials": [], "summary": [], "comparisons": [],
               "environment": {"region": args.location, "vm_size": args.vm_size,
+                              "kubernetes_version": None,
                               "runtime": template["spec"]["runtimeClassName"],
                               "resources": template["spec"]["containers"][0]["resources"]},
               "guest_boot": {"status": "unmeasured", "reason": "No verified managed-runtime guest boot trace source. "
@@ -347,11 +386,22 @@ def run_study(lab, args):
     report["csv"] = csv_path.name
     print(f"Performance study: {len(plan)} fresh billable pools (one at a time); {len(images)} image(s).")
     try:
+        cluster_version = lab.az("aks", "show", "--resource-group", args.resource_group, "--name", args.cluster,
+                                 "--query", "kubernetesVersion", "-o", "tsv").stdout.strip()
+        if not cluster_version:
+            raise LabError("Could not read the AKS Kubernetes version for benchmark provenance.")
+        report["environment"]["kubernetes_version"] = cluster_version
         with csv_path.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=COLUMNS)
             writer.writeheader()
             for index, condition in enumerate(plan):
-                trial = dict(condition, id=f"{identity}-{index}", loads=[])
+                trial = dict(condition, id=f"{identity}-{index}", loads=[],
+                             commit_sha=provenance["commit_sha"], worktree_dirty=provenance["worktree_dirty"],
+                             event_sha=provenance["event_sha"], run_id=provenance["run_id"],
+                             run_attempt=provenance["run_attempt"],
+                             region=args.location, kubernetes_version=cluster_version, vm_size=args.vm_size,
+                             repeats=args.repeats, iterations=args.iterations, parallel=args.parallel,
+                             seed=args.seed, images=images)
                 report["trials"].append(trial)
                 with temporary_pool(lab, args, "katastudy") as (node, node_image):
                     trial.update(node=node, node_image=node_image)

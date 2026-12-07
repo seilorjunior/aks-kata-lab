@@ -273,7 +273,13 @@ change identities, or grant access automatically. Do not compare images that acc
 #### Evidence and interpretation
 
 Raw CSV rows and a JSON report are retained, including partial runs. The dashboard adds the study summary and
-calibration tables. Reports distinguish:
+calibration tables. The report records the checked-out commit SHA, event SHA when available, worktree dirty state
+(including untracked files), GitHub run
+ID/attempt, region, AKS Kubernetes version, VM size and node image. JSON records the exact image list, repeat count,
+iterations, parallelism, seed and comparison method; CSV rows repeat the run metadata so a standalone CSV remains
+traceable. An unavailable Git identity is recorded as unknown rather than guessed.
+
+Reports distinguish:
 
 - Pod creation-to-Ready p50/p95, failures, independent pool-median counts and descriptive phase statistics.
 - Batch submission duration and client-observed ready duration; submission is bounded but uses sequential kubectl
@@ -311,8 +317,9 @@ bash scripts/bash/lab.sh failure-recovery --recovery safe
 bash scripts/bash/lab.sh failure-recovery --recovery node --dry-run
 ```
 
-**New, offline-validated; not yet verified on Azure.** These never run as part of `Smoke` or automatically in CI.
-Review the prompt before approving.
+**New, offline-validated; not yet verified on Azure.** They are opt-in in the protected
+[live workflow](live-ci.md): boundary and safe-recovery probes do not create extra pools; node recovery requires a
+separate `live-azure-node-recovery` environment approval.
 
 - **Command timeout:** a sleeping command must exit 124 after its two-second timeout, then the guest must still
   execute a health command. Merely exiting nonzero does not pass.
@@ -376,13 +383,19 @@ bash scripts/bash/lab.sh agent-loop --provider openai
 
 The endpoint receives only the bundled synthetic tasks, not local repository files or Azure credentials. Generated
 programs run only inside fresh Kata pods. Do not grant them credentials, network access or production data.
-Endpoint redirects are refused so an authentication header cannot follow a redirect to another host.
+Endpoint redirects are refused so an authentication header cannot follow a redirect to another host. Each real-model
+run is capped at exactly two requests, 512 completion tokens per request and 64 KiB per response, with no retries.
+Those are request-side limits plus response-size enforcement; providers that do not report token usage cannot be
+independently checked for actual token consumption.
 Exact numeric outputs are checked (four top-level configuration keys, and the actual word count of the bundled ticket);
 nonempty wrong output and nonzero exit codes fail. Refused tasks remain `NOT-RUN` and cause a nonzero action result,
 not a fabricated successful task. Model-call errors retain partial reports and propagate failure.
-The real-model run is **blocked until `LAB_LLM_ENDPOINT` and `LAB_LLM_API_KEY` are provided**; no credentials were
-configured during the new implementation's validation. The local fake server exercises protocol/auth/refusal/error
-and judgment paths only. It is not a real-model evaluation.
+For Azure, use the separate **Protected real-model evaluation** manual workflow. It requires the `live-model-evaluation`
+environment to have required reviewers and its own Azure federated credential subject. Store `LAB_LLM_API_KEY` only as
+an environment secret there; set `LAB_LLM_ENDPOINT`, `LAB_LLM_AUTH`, and `LAB_LLM_MODEL` as environment variables.
+The key is exposed only to endpoint validation and the model step, never to the build, provisioning or artifact steps.
+The endpoint receives the bundled synthetic tasks only. No credentials were available during this implementation's
+validation; the local fake server exercises protocol/auth/refusal/error and judgment paths, not a real model.
 
 ## Stop and start
 

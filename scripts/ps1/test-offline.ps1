@@ -323,43 +323,41 @@ try {
     if ($global:kataOffline.Commands | Where-Object { $_ -match '^feature register ' }) {
         throw 'Inaccessible subscription registered the feature.'
     }
-    $testConfig.AllowUnrestrictedApiServer = $false
-    $testConfig.ApiServerAuthorizedIpRanges = @('0.0.0.0/0')
-    $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
-    $global:kataOffline.Commands.Clear()
-    Expect-Failure { & $lab -Action PrepareProvision -Confirm:$false } 'do not use 0.0.0.0/0'
-    if ($global:kataOffline.Commands.Count -ne 0 -or (Test-Path $statePath)) {
-        throw 'Invalid authorized IP ranges changed provisioning state.'
-    }
-    $testConfig.ApiServerAuthorizedIpRanges = @()
-    $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
-    Expect-Failure { & $lab -Action PrepareProvision -Confirm:$false } 'Unrestricted AKS API access is disabled'
-    $testConfig.AllowUnrestrictedApiServer = $true
-    $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
-    $global:kataOffline.Commands.Clear()
-    $env:AZURE_SUBSCRIPTION_ID = $null
-    $env:AZURE_LOCATION = $null
-    & $lab -Action PrepareProvision -Confirm:$false
-    $bootstrapped = Get-Content $statePath -Raw | ConvertFrom-Json
-    if ($bootstrapped.Subscription -ne 'offline-subscription' -or $bootstrapped.Location -ne 'eastus2') {
-        throw 'Fresh azd environment did not bootstrap the proposed context.'
-    }
-    foreach ($key in @('AZURE_SUBSCRIPTION_ID', 'AZURE_LOCATION')) {
-        if (-not ($global:kataOffline.Commands | Where-Object { $_ -like "azd * env set $key *" })) {
-            throw "Missing azd persistence for $key."
+    $apiAccessContract = Get-Content (Join-Path $temporaryRoot 'demo\api-access-contract.json') -Raw | ConvertFrom-Json
+    foreach ($case in $apiAccessContract.cases) {
+        $testConfig.AllowUnrestrictedApiServer = [bool]$case.allow_unrestricted
+        $testConfig.ApiServerAuthorizedIpRanges = @($case.ranges)
+        $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
+        $global:kataOffline.Commands.Clear()
+        if ($case.valid) {
+            $env:AZURE_SUBSCRIPTION_ID = $null
+            $env:AZURE_LOCATION = $null
+            & $lab -Action PrepareProvision -Confirm:$false
+            $bootstrapped = Get-Content $statePath -Raw | ConvertFrom-Json
+            if ($bootstrapped.Subscription -ne 'offline-subscription' -or $bootstrapped.Location -ne 'eastus2') {
+                throw "API access contract case '$($case.name)' did not bootstrap the proposed context."
+            }
+            $rangesJson = ConvertTo-Json -InputObject @($case.ranges) -Compress
+            $allowValue = "$($case.allow_unrestricted)".ToLowerInvariant()
+            if (-not ($global:kataOffline.Commands | Where-Object {
+                $_.Contains("env set KATA_API_SERVER_AUTHORIZED_IP_RANGES $rangesJson")
+            })) {
+                throw "API access contract case '$($case.name)' passed the wrong ranges to azd."
+            }
+            if (-not ($global:kataOffline.Commands | Where-Object {
+                $_.Contains("env set KATA_ALLOW_UNRESTRICTED_API_SERVER $allowValue")
+            })) {
+                throw "API access contract case '$($case.name)' passed the wrong unrestricted flag to azd."
+            }
+            & $lab -Action FinalizeCleanup
+        }
+        else {
+            Expect-Failure { & $lab -Action PrepareProvision -Confirm:$false } $case.expected_error
+            if ($global:kataOffline.Commands.Count -ne 0 -or (Test-Path $statePath)) {
+                throw "Invalid API access contract case '$($case.name)' changed provisioning state."
+            }
         }
     }
-    if (-not ($global:kataOffline.Commands | Where-Object {
-        $_ -like 'azd * env set KATA_API_SERVER_AUTHORIZED_IP_RANGES *' -and $_.Contains(' [] ')
-    })) {
-        throw 'An empty API server allowlist was not passed to azd.'
-    }
-    if (-not ($global:kataOffline.Commands | Where-Object {
-        $_ -like 'azd * env set KATA_ALLOW_UNRESTRICTED_API_SERVER *' -and $_.Contains(' true ')
-    })) {
-        throw 'The explicit unrestricted API opt-in was not passed to azd.'
-    }
-    & $lab -Action FinalizeCleanup
     $testConfig.ApiServerAuthorizedIpRanges = @('auto')
     $testConfig | ConvertTo-Json -Depth 20 | Set-Content $configPath
     $env:AZURE_SUBSCRIPTION_ID = 'offline-subscription'

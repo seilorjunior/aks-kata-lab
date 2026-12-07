@@ -313,6 +313,8 @@ class FakeRunner:
     def _az(self, argv):
         words = " ".join(argv[:3])
         pool = argv[argv.index("-n") + 1] if "-n" in argv else "katacold"
+        if words.startswith("aks show"):
+            return Result("1.37.1\n")
         if words.startswith("aks nodepool list"):
             return Result(json.dumps([{"name": p, "tags": self.pool_tags.get(p, {})} for p in sorted(self.pools)]))
         if words.startswith("aks nodepool show"):

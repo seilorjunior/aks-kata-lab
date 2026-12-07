@@ -1,0 +1,30 @@
+{
+  "cases": [
+    {
+      "name": "empty-allowlist-disabled",
+      "ranges": [],
+      "allow_unrestricted": false,
+      "valid": false,
+      "expected_error": "Unrestricted AKS API access is disabled"
+    },
+    {
+      "name": "unrestricted-cidr",
+      "ranges": ["0.0.0.0/0"],
+      "allow_unrestricted": false,
+      "valid": false,
+      "expected_error": "do not use 0.0.0.0/0"
+    },
+    {
+      "name": "restricted-cidr",
+      "ranges": ["203.0.113.10/32"],
+      "allow_unrestricted": false,
+      "valid": true
+    },
+    {
+      "name": "explicit-unrestricted-opt-in",
+      "ranges": [],
+      "allow_unrestricted": true,
+      "valid": true
+    }
+  ]
+}

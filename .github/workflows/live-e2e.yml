@@ -1,6 +1,6 @@
 name: Live end-to-end (manual, costs money)
 
-# Runs the REAL lab on Azure: azd provision, the Bash smoke test, the dashboard, then azd down.
+# Runs the REAL lab on Azure with opt-in experiments: provision, smoke, dashboard, then azd down.
 # It runs only on demand, or weekly when the repository variable LIVE_E2E_SCHEDULED is 'true' (opt-in, costs money).
 # Read docs/live-ci.md for the one-time OIDC setup before using it.
 on:
@@ -18,6 +18,57 @@ on:
         description: Also run the privileged template step and compare cold vs template
         type: boolean
         default: false
+      include_isolation_boundaries:
+        description: Run offline-validated pod boundary probes on Azure
+        type: boolean
+        default: false
+      include_safe_recovery:
+        description: Run bounded timeout, memory-exhaustion, and pod-replacement probes
+        type: boolean
+        default: false
+      include_node_recovery:
+        description: Recreate a temporary billable node pool to validate node recovery (extra approval required)
+        type: boolean
+        default: false
+      include_performance_study:
+        description: Run the randomized study (24 billable pools for the default image)
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      location:
+        type: string
+        required: false
+      iterations:
+        type: string
+        required: false
+      include_template:
+        type: boolean
+        required: false
+        default: false
+      include_isolation_boundaries:
+        type: boolean
+        required: false
+        default: false
+      include_safe_recovery:
+        type: boolean
+        required: false
+        default: false
+      include_node_recovery:
+        type: boolean
+        required: false
+        default: false
+      include_performance_study:
+        type: boolean
+        required: false
+        default: false
+      include_model_eval:
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      LAB_LLM_API_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -33,9 +84,10 @@ jobs:
     runs-on:
       group: live-e2e-fixed-egress
       labels: kata-live-egress
-    timeout-minutes: 120
+    timeout-minutes: ${{ inputs.include_performance_study && 360 || 120 }}
     # Protect this environment with required reviewers so a run cannot start without a human approving the cost.
-    environment: live-azure
+    environment:
+      name: ${{ inputs.include_node_recovery && 'live-azure-node-recovery' || inputs.include_model_eval && 'live-model-evaluation' || 'live-azure' }}
     env:
       AZURE_ENV_NAME: kata-ci-${{ github.run_id }}-${{ github.run_attempt }}
       KATA_RESOURCE_GROUP: rg-kata-ci-${{ github.run_id }}-${{ github.run_attempt }}
@@ -74,6 +126,28 @@ jobs:
 
       - name: Install pinned Azure CLI
         run: python -m pip install --disable-pip-version-check azure-cli==2.80.0
+
+      - name: Validate opt-in experiments and model endpoint
+        if: ${{ inputs.include_model_eval || inputs.include_node_recovery }}
+        env:
+          LAB_LLM_ENDPOINT: ${{ vars.LAB_LLM_ENDPOINT }}
+          LAB_LLM_API_KEY: ${{ secrets.LAB_LLM_API_KEY }}
+          LAB_LLM_AUTH: ${{ vars.LAB_LLM_AUTH }}
+          LAB_LLM_MODEL: ${{ vars.LAB_LLM_MODEL }}
+        run: |
+          if [[ "${{ inputs.include_model_eval }}" == "true" && "${{ inputs.include_node_recovery }}" == "true" ]]; then
+            echo "Node recovery and real-model evaluation require separate protected approvals." >&2
+            exit 1
+          fi
+          if [[ "${{ inputs.include_model_eval }}" == "true" ]]; then
+            python3 - <<'PY'
+          import os
+          from demo.agent_loop import ChatModel
+
+          ChatModel(os.environ.get("LAB_LLM_ENDPOINT", ""), os.environ.get("LAB_LLM_API_KEY", ""),
+                   os.environ.get("LAB_LLM_AUTH", "bearer"), os.environ.get("LAB_LLM_MODEL", "model"))
+          PY
+          fi
 
       - uses: anthony-c-martin/setup-bicep@faf8170f496c10a2ea75977d2e77024131331404 # v1
         with:
@@ -166,6 +240,31 @@ jobs:
           flags=(--iterations "$LAB_ITERATIONS" --yes)
           if [[ "${{ inputs.include_template || false }}" == "true" ]]; then flags+=(--include-template); fi
           bash scripts/bash/lab.sh smoke "${flags[@]}"
+
+      - name: Pod boundary comparison
+        if: ${{ inputs.include_isolation_boundaries }}
+        run: bash scripts/bash/lab.sh isolation-boundaries
+
+      - name: Safe failure recovery
+        if: ${{ inputs.include_safe_recovery }}
+        run: bash scripts/bash/lab.sh failure-recovery --recovery safe
+
+      - name: Randomized performance study (billable)
+        if: ${{ inputs.include_performance_study }}
+        run: bash scripts/bash/lab.sh performance-study --repeats 3 --iterations "$LAB_ITERATIONS" --parallel 3 --seed 0
+
+      - name: Node recovery (billable; separately approved)
+        if: ${{ inputs.include_node_recovery }}
+        run: bash scripts/bash/lab.sh failure-recovery --recovery node --yes
+
+      - name: Real-model evaluation (synthetic tasks only)
+        if: ${{ inputs.include_model_eval }}
+        env:
+          LAB_LLM_ENDPOINT: ${{ vars.LAB_LLM_ENDPOINT }}
+          LAB_LLM_API_KEY: ${{ secrets.LAB_LLM_API_KEY }}
+          LAB_LLM_AUTH: ${{ vars.LAB_LLM_AUTH }}
+          LAB_LLM_MODEL: ${{ vars.LAB_LLM_MODEL }}
+        run: bash scripts/bash/lab.sh agent-loop --provider openai --yes
 
       - name: Build the dashboard
         if: ${{ always() }}
