@@ -709,8 +709,10 @@ print(f"Benchmark result: mode={sys.argv[2]} samples={len(api)} median={statisti
         assert_ownership
         approve "Create $repeats fresh billable pools, initialize a privileged template on each, measure both modes and delete each pool?"
         remove_sessions
+        extra=()
+        [[ "$cold_image" != true ]] || extra=(--cold-image)
         run_experiment paired-benchmark --repeats "$repeats" --iterations "$iterations" \
-            $([[ "$cold_image" == true ]] && echo --cold-image) ;;
+            ${extra[@]+"${extra[@]}"} ;;
     failure-recovery)
         assert_runtime
         assert_ownership

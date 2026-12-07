@@ -356,6 +356,9 @@ grep -q 'Fresh pool 1/1' <<< "$(bash "$lab" cold-repeat --iterations 3 --yes)"
 [[ "$(find "$temporary_root/results" -name 'cold-*-00.csv' | wc -l)" -eq $((cold_before + 1)) ]]
 expect_failure 'Operation not approved' bash "$lab" cold-repeat <<< 'n'
 grep -q 'Completed 3 same-node cold/template pairs' <<< "$(bash "$lab" paired-benchmark --repeats 3 --iterations 3 --yes)"
+jq -se 'any(.[]; .image_cache == "warm")' "$temporary_root"/results/paired-benchmark-*.json > /dev/null
+grep -q 'Completed 1 same-node cold/template pairs' <<< "$(bash "$lab" paired-benchmark --repeats 1 --iterations 3 --cold-image --yes)"
+jq -se 'any(.[]; .image_cache == "cold")' "$temporary_root"/results/paired-benchmark-*.json > /dev/null
 grep -q 'PASS memory-exhaustion' <<< "$(bash "$lab" failure-recovery --recovery safe --yes)"
 grep -q 'PASS node-replacement' <<< "$(bash "$lab" failure-recovery --recovery node --yes)"
 expect_failure 'Operation not approved' bash "$lab" paired-benchmark <<< 'n'
