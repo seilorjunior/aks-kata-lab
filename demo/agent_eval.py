@@ -175,13 +175,14 @@ def tool_schemas(names):
 class AzureFoundryChatClient:
     """Bounded OpenAI-compatible chat-completions client for a Foundry model deployment."""
 
-    def __init__(self, endpoint, api_key, model):
+    def __init__(self, endpoint, api_key, model, token_provider=None):
         parsed = urllib.parse.urlparse(endpoint)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or
-                parsed.fragment or not api_key or not model or
-                any(ord(char) < 32 or ord(char) == 127 for char in endpoint + api_key + model)):
-            raise LabError("Configure a full HTTPS Foundry endpoint, API key, and deployed model name.")
+                parsed.fragment or (not api_key and token_provider is None) or not model or
+                any(ord(char) < 32 or ord(char) == 127 for char in endpoint + (api_key or "") + model)):
+            raise LabError("Configure a full HTTPS Foundry endpoint, authentication, and deployed model name.")
         self.endpoint, self.api_key, self.model = endpoint, api_key, model
+        self.token_provider = token_provider
         self.requests = 0
         self.reported_input_tokens = 0
         self.reported_output_tokens = 0
@@ -190,9 +191,27 @@ class AzureFoundryChatClient:
 
     @classmethod
     def from_environment(cls):
-        return cls(os.environ.get("LAB_FOUNDRY_ENDPOINT", ""),
-                   os.environ.get("LAB_FOUNDRY_API_KEY", ""),
-                   os.environ.get("LAB_FOUNDRY_MODEL", ""))
+        endpoint = os.environ.get("LAB_FOUNDRY_ENDPOINT", "")
+        model = os.environ.get("LAB_FOUNDRY_MODEL", "")
+        auth = os.environ.get("LAB_FOUNDRY_AUTH", "api-key").lower()
+        if auth == "entra":
+            try:
+                from azure.core.exceptions import AzureError
+                from azure.identity import DefaultAzureCredential
+            except ImportError as error:
+                raise LabError("Install requirements-foundry.txt to use Entra ID authentication.") from error
+            credential = DefaultAzureCredential()
+
+            def token_provider():
+                try:
+                    return credential.get_token("https://cognitiveservices.azure.com/.default").token
+                except AzureError as error:
+                    raise LabError(f"Entra ID token acquisition failed: {type(error).__name__}") from error
+
+            return cls(endpoint, None, model, token_provider=token_provider)
+        if auth != "api-key":
+            raise LabError("LAB_FOUNDRY_AUTH must be api-key or entra.")
+        return cls(endpoint, os.environ.get("LAB_FOUNDRY_API_KEY", ""), model)
 
     def complete(self, messages, tools=None, allow_tools=True):
         if self.requests >= MAX_FOUNDRY_REQUESTS:
@@ -205,10 +224,17 @@ class AzureFoundryChatClient:
             body["tool_choice"] = "auto"
         elif not allow_tools:
             body["tool_choice"] = "none"
-        request = urllib.request.Request(
-            self.endpoint, data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json", "api-key": self.api_key})
         try:
+            headers = {"Content-Type": "application/json"}
+            if self.token_provider:
+                token = self.token_provider()
+                if not isinstance(token, str) or not token:
+                    raise LabError("Entra ID returned an empty access token.")
+                headers["Authorization"] = f"Bearer {token}"
+            else:
+                headers["api-key"] = self.api_key
+            request = urllib.request.Request(
+                self.endpoint, data=json.dumps(body).encode("utf-8"), headers=headers)
             with urllib.request.build_opener(NoRedirect()).open(request, timeout=60) as response:
                 response_body = response.read(MAX_RESPONSE_BYTES + 1)
             if len(response_body) > MAX_RESPONSE_BYTES:
@@ -376,16 +402,20 @@ def evaluate(task_id, answer, tools, refusal=False, input_tokens=None, output_to
     }
 
 
-def run_suite(fixtures=None, agents=None, provider="scripted", client=None):
+def run_suite(fixtures=None, agents=None, provider="scripted", client=None, task_ids=None):
     fixtures = fixtures if fixtures is not None else json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     if provider not in ("scripted", "azure-foundry"):
         raise ValueError(f"Unsupported agent-evaluation provider: {provider}")
+    task_ids = list(TASKS) if task_ids is None else list(task_ids)
+    if not task_ids or any(task_id not in TASKS for task_id in task_ids):
+        raise ValueError("Agent evaluation requires one or more known task IDs.")
     if agents is None and provider == "scripted":
         agents = AGENTS
     if provider == "azure-foundry" and client is None:
         client = AzureFoundryChatClient.from_environment()
     tasks = []
-    for task_id, definition in TASKS.items():
+    for task_id in task_ids:
+        definition = TASKS[task_id]
         tools = FakeReadOnlyTools(fixtures[task_id], definition["tools"])
         started = time.perf_counter()
         agent = (AzureFoundryAgent(task_id, client) if provider == "azure-foundry"
@@ -436,11 +466,18 @@ def main(argv=None):
     parser.add_argument("--results", type=Path, default=Path("results"))
     parser.add_argument("--provider", choices=("scripted", "azure-foundry"), default="scripted",
                         help="azure-foundry sends synthetic prompts to the configured model endpoint")
+    parser.add_argument("--smoke", action="store_true",
+                        help="run only synthetic incident-triage against the Azure Foundry provider")
     args = parser.parse_args(argv)
-    report = run_suite(provider=args.provider)
-    path = write_result(args.results, "agent-eval", report)
+    if args.smoke and args.provider != "azure-foundry":
+        parser.error("--smoke requires --provider azure-foundry.")
+    task_ids = ["incident-triage"] if args.smoke else None
+    report = run_suite(provider=args.provider, task_ids=task_ids)
+    if args.smoke:
+        report["experiment"] = "azure-foundry-smoke-test"
+    path = write_result(args.results, "foundry-smoke" if args.smoke else "agent-eval", report)
     print(json.dumps({"result": str(path), "summary": report["summary"]}, indent=2))
-    return 0 if report["summary"]["verified_tasks"] == len(TASKS) else 1
+    return 0 if report["summary"]["verified_tasks"] == len(task_ids or TASKS) else 1
 
 
 if __name__ == "__main__":

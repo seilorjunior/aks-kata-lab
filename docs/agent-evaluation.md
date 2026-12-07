@@ -47,7 +47,8 @@ documented below and an `api-key` header. Other deployment protocols or authenti
 ### Provision the Foundry account and model with Bicep
 
 The lab's Bicep can provision an Azure AI Services (`AIServices`) account and a chat-model deployment in the lab
-resource group. It is **disabled by default**; enabling it is an explicit opt-in and may incur model charges.
+Foundry project and chat-model deployment in the lab resource group. It is **disabled by default**; enabling it is an
+explicit opt-in and may incur model charges.
 
 ```bash
 azd env set KATA_ENABLE_FOUNDRY true
@@ -56,27 +57,34 @@ azd env set KATA_FOUNDRY_MODEL gpt-4o-mini
 azd env set KATA_FOUNDRY_MODEL_VERSION 2024-07-18
 azd env set KATA_FOUNDRY_SKU GlobalStandard
 azd env set KATA_FOUNDRY_CAPACITY 1
+# Optional: require Entra ID instead of account keys.
+azd env set KATA_FOUNDRY_DISABLE_LOCAL_AUTH true
 azd provision
 ```
 
 The account and deployment names are emitted as `AZURE_FOUNDRY_ACCOUNT_NAME`,
-`AZURE_FOUNDRY_DEPLOYMENT_NAME`, and `AZURE_FOUNDRY_MODEL_NAME` outputs. No key is output or saved by Bicep. After
+`AZURE_FOUNDRY_PROJECT_NAME`, `AZURE_FOUNDRY_DEPLOYMENT_NAME`, and `AZURE_FOUNDRY_MODEL_NAME` outputs. No key is
+output or saved by Bicep. The Bicep guardrails currently permit only `GlobalStandard` and capacities from 1 to 10.
+When Foundry is enabled, the Bash and PowerShell provisioning hooks make a read-only model-capacity query before
+provisioning and fail early if the selected model/version/SKU has less available capacity than requested. This is a
+point-in-time preflight only: capacity can change before deployment, and it does not reserve quota or guarantee that
+Azure will accept the deployment. The lab budget alert is a notification, not a spending cap. After
 provisioning, copy the endpoint URL and API key from the Azure AI Foundry resource/deployment's endpoint details and
 set the runtime `LAB_FOUNDRY_*` variables below. Set `LAB_FOUNDRY_MODEL` to the deployment name output. For other
 models, check model availability, version, quota, and deployment SKU in the selected region; Bicep validation does not
-reserve quota or guarantee availability. `azd down` deletes the account and deployment with the rest of the lab.
+reserve quota or guarantee availability. `azd down` deletes the account, project, and deployment with the rest of the
+lab.
 
 The endpoint has public network access enabled for the local demo client and relies on API-key authentication; protect
-the key and do not send production data. The Bicep provisions an inference account and model deployment, not a Foundry
-project or managed Agent Service.
+the key and do not send production data. The project is provisioned, but the agent loop still runs locally and does
+not use the managed Agent Service.
 
 ### Configure and run
 
 1. On the provisioned model deployment's **Consume** or endpoint details page, copy the complete HTTPS
-   chat-completions URL (including its path and any API-version query parameter) and API key. Use the URL as provided;
-   do not guess or append an API version. If using another deployment, it must support this request format and
-   `api-key` authentication.
-2. Configure credentials only in the current shell or your organization's secret manager:
+   chat-completions URL (including its path and any API-version query parameter). Use the URL as provided; do not
+   guess or append an API version. If using API-key authentication, copy the key from the same details page.
+2. Configure runtime authentication only in the current shell or your organization's identity/secret configuration:
 
    ```bash
    export LAB_FOUNDRY_ENDPOINT='https://<resource-host>/<chat-completions-path>?api-version=<portal-value>'
@@ -84,7 +92,27 @@ project or managed Agent Service.
    export LAB_FOUNDRY_MODEL='<deployment-name>'
    ```
 
-3. Explicitly opt in to network calls:
+For Entra ID, install the optional dependency, assign the calling user or managed identity the **Cognitive Services
+User** role on the Foundry account, and select Entra auth:
+
+```bash
+python3 -m pip install -r requirements-foundry.txt
+export LAB_FOUNDRY_AUTH=entra
+```
+
+`DefaultAzureCredential` uses the available developer login or managed identity; it requests the
+`https://cognitiveservices.azure.com/.default` scope. If `KATA_FOUNDRY_DISABLE_LOCAL_AUTH=true`, the account rejects
+API keys, so configure Entra auth before running. The Bicep-created project's identity is not automatically used by
+the local agent.
+
+3. Explicitly opt in to network calls. Start with the one-task smoke run:
+
+   ```bash
+   python3 -B demo/agent_eval.py --provider azure-foundry --smoke --results results
+   ```
+
+   It sends only the synthetic incident-triage task and uses at most two model requests. If it passes, run the full
+   evaluation:
 
    ```bash
    python3 -B demo/agent_eval.py --provider azure-foundry --results results
@@ -92,8 +120,8 @@ project or managed Agent Service.
 
 The default provider remains `scripted`; it does not read these variables or make network requests. Foundry mode
 records the provider, per-task answer, tools requested/executed, model request count, reported token usage, latency,
-and evaluator metrics in the result JSON. Never paste endpoint keys into command-line arguments, commit them, or
-include them in reports. The client does not print the key or include it in error messages.
+and evaluator metrics in the result JSON. Never paste endpoint keys or Entra tokens into command-line arguments, commit
+them, or include them in reports. The client does not print credentials or include them in error messages.
 
 ### Request and safety boundaries
 
@@ -105,6 +133,10 @@ include them in reports. The client does not print the key or include it in erro
   dispatched to Kubernetes, Azure, a shell, or another adapter.
 - The model endpoint is the only network destination used by this provider. The endpoint must be HTTPS; redirects are
   refused. A configured endpoint is trusted configuration, so set it only to the intended Foundry deployment.
+- Authentication defaults to API key for the local demo. `LAB_FOUNDRY_AUTH=entra` opts into Azure Identity's
+  `DefaultAzureCredential`, which can use developer sign-in or managed identity. Grant only the `Cognitive Services
+  User` role required to invoke the deployment. Set `KATA_FOUNDRY_DISABLE_LOCAL_AUTH=true` at provisioning time to
+  disable local API-key authentication.
 - Limits are six model requests for the whole three-task run, at most two requests per task (one tool-planning turn and
   one final-answer turn), five tool-call attempts per task, 512 completion tokens per request, a 64 KiB response body,
   and a 60-second timeout per request. There are no retries. Azure may bill for requests; check deployment pricing and
@@ -119,7 +151,10 @@ supervisor compares it with fixed synthetic expectations and evidence but never 
 ### Troubleshooting
 
 - **Endpoint configuration error:** confirm all three `LAB_FOUNDRY_*` variables are set, the URL is HTTPS and complete,
-  and the model value matches the deployed model's expected request field.
+  and the model value matches the deployed model's expected request field. For Entra, set `LAB_FOUNDRY_AUTH=entra`,
+  install `requirements-foundry.txt`, and confirm the signed-in identity has the `Cognitive Services User` role.
+- **Quota or model deployment rejected:** confirm the model/version and `GlobalStandard` availability in the chosen
+  region and the subscription's quota. The capacity bound is only a guardrail, not a quota reservation.
 - **401/403 or request failure:** verify the deployment key, endpoint, access policy, quota, and that this deployment
   supports `api-key` authentication and the compatible chat-completions API. Errors may report an HTTP status or
   exception class, but never response bodies or credentials.

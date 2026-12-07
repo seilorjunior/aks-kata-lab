@@ -11,7 +11,7 @@ cp -- "$root/lab.config.json" "$temporary_root/lab.config.json"
 cp -- "$root/demo/scenarios.py" "$root/demo/fixtures.json" "$root/demo/api-access-contract.json" "$root/demo/coding-task.py" \
     "$root/demo/expected.json" "$root/demo/check_expected.py" "$root/demo/dashboard.py" \
     "$root/demo/labkit.py" "$root/demo/experiments.py" "$root/demo/agent_loop.py" "$root/demo/fake_tools.py" \
-    "$root/demo/security-checks.py" "$root/demo/blast-radius.py" "$temporary_root/demo/"
+    "$root/demo/security-checks.py" "$root/demo/blast-radius.py" "$root/demo/foundry_preflight.py" "$temporary_root/demo/"
 cp -- "$root/demo/recovery.py" "$root/demo/isolation.py" "$root/demo/performance.py" "$temporary_root/demo/"
 # The Python experiments run against a built-in fake kubectl/az (demo/fake_tools.py), never a real cluster.
 export LAB_FAKE_TOOLS=1 LAB_FAKE_PRICES=1 LAB_FAKE_SECURITY_FAIL=workspace-size-bounded

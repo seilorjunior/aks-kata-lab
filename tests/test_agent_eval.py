@@ -105,6 +105,33 @@ class AgentEvaluationTests(unittest.TestCase):
         self.assertEqual(client.reported_input_tokens, 7)
         self.assertEqual(client.reported_output_tokens, 4)
 
+    def test_foundry_client_can_use_an_entra_bearer_token(self):
+        payload = json.dumps({"choices": [{"message": {"content": '{"ok":true}'}}]}).encode()
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self, _limit):
+                return payload
+
+        class FakeOpener:
+            def open(self, request, timeout):
+                self.request = request
+                return FakeResponse()
+
+        opener = FakeOpener()
+        client = agent_eval.AzureFoundryChatClient(
+            "https://foundry.example/models/chat/completions", None, "deployment",
+            token_provider=lambda: "entra-access-token")
+        with mock.patch.object(agent_eval.urllib.request, "build_opener", return_value=opener):
+            client.complete([{"role": "user", "content": "synthetic"}])
+        self.assertEqual(opener.request.get_header("Authorization"), "Bearer entra-access-token")
+        self.assertIsNone(opener.request.get_header("Api-key"))
+
     def test_foundry_agent_never_executes_model_proposed_mutations(self):
         class SequenceClient:
             requests = 0
@@ -161,9 +188,31 @@ class AgentEvaluationTests(unittest.TestCase):
         self.assertEqual(report["summary"]["model_requests"], 6)
         self.assertEqual(report["summary"]["verified_tasks"], 3)
 
+        smoke_client = FakeFoundryClient()
+        smoke = agent_eval.run_suite(provider="azure-foundry", client=smoke_client,
+                                     task_ids=["incident-triage"])
+        self.assertEqual(smoke["summary"]["task_count"], 1)
+        self.assertEqual(smoke["summary"]["verified_tasks"], 1)
+        self.assertEqual(smoke["summary"]["model_requests"], 2)
+
     def test_foundry_endpoint_requires_https(self):
         with self.assertRaises(agent_eval.LabError):
             agent_eval.AzureFoundryChatClient("http://foundry.example/chat", "secret", "deployment")
+
+    def test_smoke_cli_writes_single_task_report(self):
+        fake_report = {
+            "summary": {"verified_tasks": 1, "task_count": 1},
+            "tasks": [{"task": "incident-triage"}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(agent_eval, "run_suite", return_value=fake_report) as run_suite, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(agent_eval.main([
+                    "--provider", "azure-foundry", "--smoke", "--results", directory,
+                ]), 0)
+            run_suite.assert_called_once_with(provider="azure-foundry", task_ids=["incident-triage"])
+            report_path = next(Path(directory).glob("foundry-smoke-*.json"))
+            self.assertEqual(json.loads(report_path.read_text())["experiment"], "azure-foundry-smoke-test")
 
     def test_evidence_verifier_flags_hallucinated_source_ids(self):
         fixtures = json.loads(agent_eval.FIXTURE_PATH.read_text(encoding="utf-8"))

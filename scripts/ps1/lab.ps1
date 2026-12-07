@@ -708,6 +708,13 @@ switch ($Action) {
         }
         if ("$exists".Trim() -eq 'true') { Assert-Ownership }
         $preflight = Get-Preflight
+        if ($env:KATA_ENABLE_FOUNDRY -ieq 'true') {
+            Invoke-Native -File python -Arguments @(
+                '-B', (Join-Path $projectRoot 'demo/foundry_preflight.py'),
+                '--subscription', $script:state.Subscription,
+                '--location', $config.Location
+            )
+        }
         if (-not $PSCmdlet.ShouldProcess($config.ResourceGroup,
             'Register subscription preview/provider and prepare azd to provision a billable AKS lab')) {
             throw 'Provisioning preparation was not approved.'

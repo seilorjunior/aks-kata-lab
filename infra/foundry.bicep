@@ -8,8 +8,9 @@ param modelName string
 param modelVersion string
 param skuName string
 param capacity int
+param disableLocalAuth bool
 
-resource foundryAccount 'Microsoft.CognitiveServices/accounts@2023-05-01' = {
+resource foundryAccount 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
   name: accountName
   location: location
   kind: 'AIServices'
@@ -18,13 +19,27 @@ resource foundryAccount 'Microsoft.CognitiveServices/accounts@2023-05-01' = {
   }
   tags: tags
   properties: {
+    allowProjectManagement: true
     customSubDomainName: accountName
-    disableLocalAuth: false
+    disableLocalAuth: disableLocalAuth
     publicNetworkAccess: 'Enabled'
   }
 }
 
-resource modelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2023-05-01' = {
+resource foundryProject 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = {
+  parent: foundryAccount
+  name: 'kata-agent-evaluation'
+  location: location
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    displayName: 'AKS Kata Lab'
+    description: 'Project for synthetic AKS agent evaluation.'
+  }
+}
+
+resource modelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {
   parent: foundryAccount
   name: deploymentName
   sku: {
@@ -41,5 +56,6 @@ resource modelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2023-
 }
 
 output accountName string = foundryAccount.name
+output projectName string = foundryProject.name
 output deploymentName string = modelDeployment.name
 output modelName string = modelName

@@ -534,6 +534,10 @@ for value in json.loads(sys.argv[1]):
             die "Cannot read resource groups in subscription $subscription; access may be denied (Forbidden). Choose a subscription where you can create resource groups: azd env set AZURE_SUBSCRIPTION_ID <id> --environment $AZURE_ENV_NAME, then retry."
         assert_ownership
         preflight
+        if [[ "$(printf '%s' "${KATA_ENABLE_FOUNDRY:-}" | tr '[:upper:]' '[:lower:]')" == true ]]; then
+            python3 -B "$root/demo/foundry_preflight.py" --subscription "$subscription" --location "$location" ||
+                die 'Foundry model availability/quota preflight failed; fix the model, region, or quota before provisioning.'
+        fi
         approve 'Register subscription preview/provider and prepare billable azd infrastructure?'
         save_state
         azd_cli env set KATA_RESOURCE_GROUP "$resource_group" --environment "$environment"
