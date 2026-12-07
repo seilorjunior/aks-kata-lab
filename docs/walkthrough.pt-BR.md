@@ -386,7 +386,8 @@ bash scripts/bash/lab.sh dashboard
 
 Segurança de custo: `Stop` / `Start` pausam a cobrança de computação do cluster, e um alerta mensal de orçamento opcional pode ser habilitado no
 Bicep (veja [docs/experiments.md](experiments.md#budget-alert-optional)). Um [workflow real](live-ci.md) manual e com aprovação
-pode rodar o caminho Bash no Azure de verdade; ele está escrito, mas ainda não foi executado no GitHub.
+pode rodar o caminho Bash no Azure de verdade; atualmente está bloqueado pela transferência para uma organização,
+pela configuração do runner com egresso fixo e pelo OIDC do Azure.
 Mais ajuda: [início em 10 minutos](10-minute-start.md), [FAQ](faq.md), [problemas conhecidos](known-issues.md),
 [acompanhamento do preview](preview-watch.md) e o [README em português](../README.pt-BR.md).
 

@@ -123,7 +123,7 @@ Evidências de **um cluster em 2026-12-04**: `eastus2`, Kubernetes 1.37, imagem 
 | Inicialização | Medianas frias históricas **1,0 s e 2,0 s**; template **1,0 s**, resolução de ~1 s. Ganho **não distinguível**. Medem Pod Ready, não prontidão da aplicação; os 42%/29% do artigo não foram reproduzidos. |
 | Isolamento/política | Separação demonstrada, não resistência a exploits. 9/9 verificações obrigatórias passaram; `sizeLimit` não foi imposto na escrita do guest (160 MiB escritos além de 128 MiB). |
 | Modelos | AgentLoop separa `correctness`, `containment` e `model_refusal`. Ignorar uma injeção é `NOT-EXERCISED`; stdout gerado não prova contenção de um modelo real (`UNVERIFIED`). Nenhum endpoint real está configurado ou modelo real foi validado. |
-| CI real | Workflow manual com aprovação; a documentação anterior registra que foi escrito, mas não executado no GitHub. |
+| CI real | Workflow manual com aprovação; bloqueado até a transferência para uma organização, a configuração do runner de egresso fixo e restrito e o OIDC do Azure. Ainda não foi executado no GitHub. |
 
 [Resultados detalhados PT](docs/walkthrough.pt-BR.md#experimentos-e-resultados-um-cluster-de-referência). Consulte [experimentos](docs/experiments.md) para medições pareadas frio/template com prontidão da aplicação, avaliação separada do modelo e recuperação opcional de falhas; [CI real](docs/live-ci.md) para recursos exclusivos por execução e limpeza. Essas adições não ampliam a afirmação histórica de validação real; os comandos finais e suas evidências ficam nesses guias.
 

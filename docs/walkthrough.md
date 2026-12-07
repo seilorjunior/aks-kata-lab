@@ -385,7 +385,8 @@ bash scripts/bash/lab.sh dashboard
 
 Cost safety: `Stop` / `Start` pause the cluster's compute billing, and an optional monthly budget alert can be enabled in
 Bicep (see [docs/experiments.md](experiments.md#budget-alert-optional)). A manual, approval-gated
-[live workflow](live-ci.md) can run the Bash path on real Azure; it is written but has not run on GitHub yet.
+[live workflow](live-ci.md) can run the Bash path on real Azure; it is currently blocked on organization transfer,
+restricted fixed-egress runner, and Azure OIDC setup.
 More help: [10-minute start](10-minute-start.md), [FAQ](faq.md), [known issues](known-issues.md),
 [preview watch](preview-watch.md), and a [Portuguese README](../README.pt-BR.md).
 

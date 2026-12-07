@@ -136,6 +136,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("labels: kata-live-egress", live)
         self.assertIn("LIVE_E2E_API_SERVER_AUTHORIZED_IP_RANGES", live)
         self.assertNotIn("LAB_ALLOW_UNRESTRICTED_API_SERVER", live)
+        self.assertIn("aks get-versions --location \"$AZURE_LOCATION\"", live)
+        self.assertIn(">= [1,34]", live)
+        self.assertNotIn("kubernetesVersion=1.31.0", live)
         for assertion in ("apiServerAccessConfigured", "budgetAmountNonnegative", "budgetEmailRequired"):
             self.assertIn(f"expect_assert_failure {assertion}", live)
         self.assertIn("steps.azd_environment.outcome == 'success'", live)
