@@ -124,7 +124,7 @@ Reference evidence is from **one cluster on 2026-12-04**: `eastus2`, Kubernetes 
 | Startup | Historical cold medians **1.0 s and 2.0 s**, template **1.0 s**, API resolution about 1 s. A speed-up is **not distinguishable**. These measure Pod Ready, not application readiness; the article's 42%/29% figures were not reproduced. |
 | Isolation/policy | Kernel/workspace separation demonstrated, not exploit resistance. 9/9 enforced policy checks passed; guest workspace `sizeLimit` was not enforced at write time (160 MiB written past 128 MiB). |
 | Models | AgentLoop reports `correctness`, `containment` and `model_refusal` separately. Ignoring an injection is `NOT-EXERCISED`; generated stdout cannot prove real-model containment (`UNVERIFIED`). No real endpoint is configured or live model verified. |
-| Live CI | Manual, approval-gated workflow; previous documentation records it as written but not run on GitHub. |
+| Live CI | Manual, approval-gated workflow; blocked until organization transfer, restricted fixed-egress runner, and Azure OIDC setup are complete. It has not run on GitHub. |
 
 [Detailed reference findings](docs/walkthrough.md#experiments-and-findings-one-reference-cluster). Follow [experiments](docs/experiments.md) for paired cold/template runs with application-ready timings, separate model evaluation and opt-in failure recovery, and [live CI](docs/live-ci.md) for unique CI resources and cleanup. These additions do not extend the historical live-verification claim; consult those guides for their final commands and evidence.
 

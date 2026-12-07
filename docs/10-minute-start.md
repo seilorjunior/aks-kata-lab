@@ -117,6 +117,6 @@ azd down
 
 - Full guide: [README](../README.md)
 - Experiments (sandbox policy, blast radius, density, memory, repeated cold starts, region capacity and price, agent loop, stop/start): [experiments.md](experiments.md)
-- Manual live end-to-end workflow (written, not yet run on GitHub): [live-ci.md](live-ci.md)
+- Manual live end-to-end workflow (blocked on organization, fixed-egress runner, and Azure OIDC setup): [live-ci.md](live-ci.md)
 - Common problems: [known-issues.md](known-issues.md), [faq.md](faq.md)
 - What may change at general availability: [preview-watch.md](preview-watch.md)
