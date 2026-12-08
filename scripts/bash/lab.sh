@@ -43,7 +43,7 @@ Options: --scenario all|invoice-reconciliation|incident-triage|sales-analysis|
          --repeats 1..5 (performance-study: default 1; recommend 3)
          --images REF,REF (performance-study: digest-pinned Python-compatible images)
          --seed 0..2147483647 (performance-study: default 0)
-         --regions a,b,c (capacity) --provider stub|openai (agent-loop)
+         --regions a,b,c (capacity) --provider stub|openai|foundry (agent-loop)
          --cold-image (paired-benchmark: evict the workload image from the node before every sample)
          --recovery safe|node (failure-recovery; node creates and reimages a temporary pool)
          --check (run-scenarios/run-demo: compare results with demo/expected.json)
@@ -84,7 +84,7 @@ case "$action" in
     preflight|doctor|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|isolation-boundaries|blast-radius|concurrency|memory|cold-repeat|paired-benchmark|performance-study|failure-recovery|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
     *) die "Unknown action: $action" ;;
 esac
-[[ "$provider" == stub || "$provider" == openai ]] || die 'Provider must be stub or openai.'
+[[ "$provider" == stub || "$provider" == openai || "$provider" == foundry ]] || die 'Provider must be stub, openai or foundry.'
 [[ "$recovery" == safe || "$recovery" == node ]] || die 'Recovery must be safe or node.'
 [[ "$repeats" =~ ^[1-5]$ ]] || die 'Repeats must be 1..5.'
 [[ "$parallel" =~ ^([0-9]|[1-4][0-9]|50)$ ]] || die 'Parallel must be 0..50.'

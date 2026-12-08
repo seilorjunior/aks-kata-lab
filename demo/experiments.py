@@ -649,7 +649,7 @@ def build_parser():
         parallel={"type": int, "choices": range(1, 4), "default": 3}, **repeat_options)
     add("failure-recovery", recovery={"default": "safe", "choices": ["safe", "node"]})
     add("capacity", regions={"default": DEFAULT_REGIONS}, nodes={"type": int, "default": 2})
-    add("agent-loop", provider={"default": "stub", "choices": ["stub", "openai"]})
+    add("agent-loop", provider={"default": "stub", "choices": ["stub", "openai", "foundry"]})
     return parser
 
 

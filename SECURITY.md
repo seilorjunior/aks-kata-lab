@@ -16,8 +16,9 @@ This is a community lab maintained on a best-effort basis; there is no service-l
   do so in a dedicated, disposable cluster.
 - The AKS API endpoint is public. `ApiServerAuthorizedIpRanges` in `lab.config.json` can restrict
   source IPv4 CIDRs; an empty list leaves it open. This is not a replacement for identity-based access control.
-- The workloads are deterministic Python tools on synthetic data. They do not call an LLM and do not
-  evaluate prompt-injection defenses.
+- The default workloads are deterministic Python tools on synthetic data. The optional AgentLoop can
+  send synthetic tasks to a configured model or Foundry project; it does not prove prompt-injection
+  resistance. The model call runs outside the sandbox, and credentials are not passed to its pods.
 
 ## Handling secrets and local files
 

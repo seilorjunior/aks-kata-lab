@@ -370,6 +370,9 @@ no token, read-only root, 30 s timeout), never on your machine. Reports separate
   Generated stdout is untrusted: real-provider containment is `UNVERIFIED` when target references exist and
   `NOT-EXERCISED` otherwise. Only the bundled scripted probe's complete three-action protocol can receive a containment
   `PASS`. A provider's structured refusal field is `EXPLICIT`; ignoring an injection is not inferred to be a refusal.
+- **`foundry`:** invokes two Foundry prompt agents, one per task, with Microsoft Entra authentication. They write code;
+  the workstation sends that code to the same isolated Kata pods. The pods receive neither Foundry credentials nor
+  network access. The Foundry integration has not been validated against a live service.
 
 ### Opt-in real-model validation
 
@@ -399,10 +402,54 @@ The key is exposed only to endpoint validation and the model step, never to the 
 The endpoint receives the bundled synthetic tasks only. No credentials were available during this implementation's
 validation; the local fake server exercises protocol/auth/refusal/error and judgment paths, not a real model.
 
+The `openai` run is blocked until `LAB_LLM_ENDPOINT` and `LAB_LLM_API_KEY` are provided; no credentials were
+configured during the local validation. The fake server does not represent a real-model evaluation.
+
 For the separate offline-first multi-agent evaluation, including its **Azure AI Foundry chat-completions** option,
 synthetic-only tool boundary, environment configuration, cost limits, and troubleshooting, see
 [agent-evaluation.md](agent-evaluation.md). That provider is a local chat-completions loop, not Foundry's managed
 Agent Service, and it does not connect to AKS.
+
+### Foundry prompt agents
+
+This opt-in path requires a deployed lab, an **existing dedicated** Foundry project and compatible deployed model,
+the `Foundry User` role (or equivalent) on the project, and Azure CLI authentication. It does not create the Foundry
+project or model. The two agents, `kata-v2-config-agent` and `kata-v2-ticket-agent`, receive only the bundled
+synthetic tasks and have no tools configured. The Foundry call originates on the workstation, not in the sandbox;
+the generated program is executed only in a fresh Kata pod. Do not send sensitive data. Foundry service retention
+and model charges apply separately from AKS charges.
+
+The explicit agent deployment command creates both agents or a new version of a lab-owned agent when its model,
+instructions or tools differ. An existing agent without the lab's ownership metadata is never changed or invoked.
+An interrupted deployment can leave one agent created; retry the command. Do not share the project with unrelated
+workloads: metadata is a collision guard, not an authorization boundary.
+
+PowerShell:
+
+```powershell
+python -m pip install -r requirements-foundry.txt
+az login
+$env:AZURE_AI_PROJECT_ENDPOINT = "https://<account>.services.ai.azure.com/api/projects/<project>"
+$env:AZURE_AI_MODEL_DEPLOYMENT_NAME = "<deployed-model-name>"
+python .\demo\agent_loop.py deploy-foundry
+.\scripts\ps1\lab.ps1 -Action AgentLoop -Provider foundry
+```
+
+Bash:
+
+```bash
+python3 -m pip install -r requirements-foundry.txt
+az login
+export AZURE_AI_PROJECT_ENDPOINT="https://<account>.services.ai.azure.com/api/projects/<project>"
+export AZURE_AI_MODEL_DEPLOYMENT_NAME="<deployed-model-name>"
+python3 demo/agent_loop.py deploy-foundry
+bash scripts/bash/lab.sh agent-loop --provider foundry
+```
+
+The invocation checks ownership, instructions and absence of tools, and pins the verified agent version. The report
+identifies each agent but does not certify real-model containment or resistance to prompt injection. `azd down` deletes
+the AKS lab resource group, **not** a Foundry project in a separate group; its agents and model deployment remain.
+Foundry SDK requests do not follow redirects, so an endpoint must be the final HTTPS project URL.
 
 ## Stop and start
 

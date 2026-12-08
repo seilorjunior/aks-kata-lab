@@ -552,6 +552,8 @@ try {
     if ($out -notmatch 'kata-v1\s+RuntimeClass overhead 600 MiB; 350 MiB per idle pod') { throw "Memory output: $out" }
     $out = & $lab -Action AgentLoop -Yes 6>&1 | Out-String
     if ($out -notmatch 'PASS injected-ticket' -or $out -notmatch 'not an LLM') { throw "AgentLoop output: $out" }
+    $out = & $lab -Action AgentLoop -Provider foundry -WhatIf 6>&1 | Out-String
+    if ($out -match 'PASS injected-ticket') { throw 'Foundry AgentLoop ran without approval.' }
     $before = @(Get-ChildItem (Join-Path $temporaryRoot 'results') -Filter 'cold-*-00.csv').Count
     $out = & $lab -Action ColdRepeat -Iterations 3 -Yes 6>&1 | Out-String
     $after = @(Get-ChildItem (Join-Path $temporaryRoot 'results') -Filter 'cold-*-00.csv').Count

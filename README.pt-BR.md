@@ -22,6 +22,8 @@ Verifique a separação dos kernels e das áreas de trabalho, execute cinco ferr
 
 É possível [executar os cinco fluxos localmente sem Azure](docs/walkthrough.md#run-the-same-tools-locally-no-azure-required), mas isso não demonstra isolamento Kata. A [demonstração de código](docs/walkthrough.md#optional-original-coding-warm-up) simula ferramentas de um agente, não um agente com LLM.
 
+A [integração opcional com agentes Foundry](docs/experiments.md#foundry-prompt-agents) usa dois agentes de prompt em um projeto Foundry existente; o código gerado roda em pods Kata. Exige um modelo implantado e gera cobranças adicionais pelo modelo.
+
 ## Arquitetura e decisões
 
 ![Arquitetura: estação de trabalho, grupo dedicado, pools de sistema e Kata no AKS, microVMs e inicializador de template](docs/architecture.svg)
@@ -122,7 +124,7 @@ Evidências de **um cluster em 2026-12-04**: `eastus2`, Kubernetes 1.37, imagem 
 | Execução | PowerShell de ponta a ponta; smoke Bash real via Git Bash no Windows. Execução real em Linux/macOS nativos não verificada; testes offline usam mocks. |
 | Inicialização | Medianas frias históricas **1,0 s e 2,0 s**; template **1,0 s**, resolução de ~1 s. Ganho **não distinguível**. Medem Pod Ready, não prontidão da aplicação; os 42%/29% do artigo não foram reproduzidos. |
 | Isolamento/política | Separação demonstrada, não resistência a exploits. 9/9 verificações obrigatórias passaram; `sizeLimit` não foi imposto na escrita do guest (160 MiB escritos além de 128 MiB). |
-| Modelos | AgentLoop separa `correctness`, `containment` e `model_refusal`. Ignorar uma injeção é `NOT-EXERCISED`; stdout gerado não prova contenção de um modelo real (`UNVERIFIED`). Nenhum endpoint real está configurado ou modelo real foi validado. |
+| Modelos | AgentLoop separa `correctness`, `containment` e `model_refusal`. Ignorar uma injeção é `NOT-EXERCISED`; stdout gerado não prova contenção de um modelo real (`UNVERIFIED`). Nem o provedor compatível com OpenAI nem o Foundry foram validados com um modelo real. |
 | CI real | Workflow manual com aprovação; bloqueado até a transferência para uma organização, a configuração do runner de egresso fixo e restrito e o OIDC do Azure. Ainda não foi executado no GitHub. |
 
 [Resultados detalhados PT](docs/walkthrough.pt-BR.md#experimentos-e-resultados-um-cluster-de-referência). Consulte [experimentos](docs/experiments.md) para medições pareadas frio/template com prontidão da aplicação, avaliação separada do modelo e recuperação opcional de falhas; [CI real](docs/live-ci.md) para recursos exclusivos por execução e limpeza. Essas adições não ampliam a afirmação histórica de validação real; os comandos finais e suas evidências ficam nesses guias.

@@ -375,6 +375,7 @@ grep -Eq 'kata-v1 +RuntimeClass overhead 600 MiB; 350 MiB per idle pod' <<< "$(b
 agent_out="$(bash "$lab" agent-loop --yes)"
 grep -q 'PASS injected-ticket' <<< "$agent_out"
 grep -q 'not an LLM' <<< "$agent_out"
+grep -q 'Would run agent-loop' <<< "$(bash "$lab" agent-loop --provider foundry --dry-run)"
 cold_before="$(find "$temporary_root/results" -name 'cold-*-00.csv' | wc -l)"
 grep -q 'Fresh pool 1/1' <<< "$(bash "$lab" cold-repeat --iterations 3 --yes)"
 [[ "$(find "$temporary_root/results" -name 'cold-*-00.csv' | wc -l)" -eq $((cold_before + 1)) ]]

@@ -23,6 +23,8 @@ Check host/guest kernel separation and private workspaces, run five deterministi
 
 You can [run all five tools locally without Azure](docs/walkthrough.md#run-the-same-tools-locally-no-azure-required). Local execution checks processing behavior, not Kata isolation. The [coding warm-up](docs/walkthrough.md#optional-original-coding-warm-up) simulates agent tool execution, not an LLM agent.
 
+The optional [Foundry agent integration](docs/experiments.md#foundry-prompt-agents) uses two prompt agents in an existing Foundry project; generated code runs in Kata pods. It requires a deployed model and incurs separate model charges.
+
 ## Architecture and decisions
 
 ![Kata lab architecture: workstation, dedicated resource group, AKS system and Kata pools, microVMs and template initializer](docs/architecture.svg)
@@ -123,7 +125,7 @@ Reference evidence is from **one cluster on 2026-12-04**: `eastus2`, Kubernetes 
 | Runtime coverage | PowerShell end-to-end run and Bash smoke against the real cluster via Git Bash on Windows. Native Linux/macOS cloud runs were not verified; offline suites use mocks. |
 | Startup | Historical cold medians **1.0 s and 2.0 s**, template **1.0 s**, API resolution about 1 s. A speed-up is **not distinguishable**. These measure Pod Ready, not application readiness; the article's 42%/29% figures were not reproduced. |
 | Isolation/policy | Kernel/workspace separation demonstrated, not exploit resistance. 9/9 enforced policy checks passed; guest workspace `sizeLimit` was not enforced at write time (160 MiB written past 128 MiB). |
-| Models | AgentLoop reports `correctness`, `containment` and `model_refusal` separately. Ignoring an injection is `NOT-EXERCISED`; generated stdout cannot prove real-model containment (`UNVERIFIED`). No real endpoint is configured or live model verified. |
+| Models | AgentLoop reports `correctness`, `containment` and `model_refusal` separately. Ignoring an injection is `NOT-EXERCISED`; generated stdout cannot prove real-model containment (`UNVERIFIED`). Neither the OpenAI-compatible nor Foundry provider has been validated against a live model. |
 | Live CI | Manual, approval-gated workflow; blocked until organization transfer, restricted fixed-egress runner, and Azure OIDC setup are complete. It has not run on GitHub. |
 
 [Detailed reference findings](docs/walkthrough.md#experiments-and-findings-one-reference-cluster). Follow [experiments](docs/experiments.md) for paired cold/template runs with application-ready timings, separate model evaluation and opt-in failure recovery, and [live CI](docs/live-ci.md) for unique CI resources and cleanup. These additions do not extend the historical live-verification claim; consult those guides for their final commands and evidence.

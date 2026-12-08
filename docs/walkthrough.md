@@ -180,7 +180,7 @@ Common options:
 | Fresh pools to measure (`ColdRepeat`, 1-5) | `-Repeats N` | `--repeats N` |
 | Failure-recovery mode (`safe` or `node`) | `-Recovery safe\|node` | `--recovery safe\|node` |
 | Regions to check (`Capacity`) | `-Regions a,b,c` | `--regions a,b,c` |
-| Model provider (`AgentLoop`) | `-Provider stub\|openai` | `--provider stub\|openai` |
+| Model provider (`AgentLoop`) | `-Provider stub\|openai\|foundry` | `--provider stub\|openai\|foundry` |
 | Approve everything in unattended CI only | `$env:LAB_ASSUME_YES='1'` | `LAB_ASSUME_YES=1` |
 
 Provisioning and deletion are `azd up` and `azd down` in either shell. azd automatically uses PowerShell hooks on Windows and Bash hooks on POSIX. WSL is a Linux environment: install/authenticate the Linux CLI tools there; do not mix Windows and WSL tools, kubeconfigs, or concurrent sessions against a workspace.
