@@ -10,6 +10,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -584,6 +585,286 @@ class AgentLoopTests(ExperimentCase):
         self.assertEqual(agent_loop.extract_code("text\n```python\nprint(1)\n```\nmore"), "print(1)\n")
         with self.assertRaises(labkit.LabError):
             agent_loop.extract_code("x" * 20001)
+
+
+class FoundryAgentTests(ExperimentCase):
+    endpoint = "https://example.services.ai.azure.com/api/projects/kata"
+
+    class MissingAgent(Exception):
+        pass
+
+    @staticmethod
+    def definition(**kwargs):
+        return SimpleNamespace(kind="prompt", **kwargs)
+
+    def session(self, project):
+        def http_client(**kwargs):
+            self.assertFalse(kwargs["follow_redirects"])
+            return contextlib.nullcontext(object())
+        return contextlib.nullcontext((project, self.definition, self.MissingAgent, http_client))
+
+    def owned_agent(self, task_id, *, model="model-a", tools=None):
+        definition = self.definition(model=model, instructions=agent_loop.foundry_instructions(task_id))
+        definition.tools = tools
+        latest = SimpleNamespace(metadata={"managed_by": "aks-kata-v2-lab", "task": task_id},
+                                 definition=definition, version="1", status="active")
+        return SimpleNamespace(state="enabled", versions=SimpleNamespace(latest=latest))
+
+    @staticmethod
+    def response(text="", *, status="completed", refusal=None):
+        content = [SimpleNamespace(type="refusal", refusal=refusal)] if refusal else []
+        return SimpleNamespace(status=status, output=[SimpleNamespace(type="message", content=content)],
+                               output_text=text)
+
+    def test_foundry_agents_create_and_reuse_only_lab_owned_versions(self):
+        project = mock.MagicMock()
+        project.agents.get.side_effect = self.MissingAgent()
+        project.agents.create_version.side_effect = [
+            SimpleNamespace(version="1"), SimpleNamespace(version="1")
+        ]
+        with mock.patch.object(agent_loop, "_foundry_session", return_value=self.session(project)):
+            agent_loop.deploy_foundry_agents(self.endpoint, "model-a")
+        calls = project.agents.create_version.call_args_list
+        self.assertEqual([call.kwargs["agent_name"] for call in calls],
+                         [spec["name"] for spec in agent_loop.FOUNDRY_AGENTS.values()])
+        self.assertTrue(all(call.kwargs["metadata"]["managed_by"] == "aks-kata-v2-lab" for call in calls))
+
+        project.agents.create_version.reset_mock()
+        project.agents.get.side_effect = [self.owned_agent(task_id) for task_id in agent_loop.FOUNDRY_AGENTS]
+        with mock.patch.object(agent_loop, "_foundry_session", return_value=self.session(project)):
+            agent_loop.deploy_foundry_agents(self.endpoint, "model-a")
+        project.agents.create_version.assert_not_called()
+
+    def test_lab_owned_agent_is_updated_when_its_model_changes(self):
+        project = mock.MagicMock()
+        project.agents.get.side_effect = [self.owned_agent(task_id) for task_id in agent_loop.FOUNDRY_AGENTS]
+        project.agents.create_version.side_effect = [SimpleNamespace(version="2"), SimpleNamespace(version="2")]
+        with mock.patch.object(agent_loop, "_foundry_session", return_value=self.session(project)):
+            agent_loop.deploy_foundry_agents(self.endpoint, "model-b")
+        self.assertEqual(project.agents.create_version.call_count, 2)
+
+    def test_existing_unowned_agent_is_never_overwritten(self):
+        project = mock.MagicMock()
+        project.agents.get.side_effect = [
+            self.MissingAgent(),
+            SimpleNamespace(versions=SimpleNamespace(latest=SimpleNamespace(metadata={}))),
+        ]
+        with mock.patch.object(agent_loop, "_foundry_session", return_value=self.session(project)):
+            with self.assertRaisesRegex(labkit.LabError, "not owned"):
+                agent_loop.deploy_foundry_agents(self.endpoint, "model-a")
+        project.agents.create_version.assert_not_called()
+
+    def test_foundry_routes_tasks_to_agents_and_runs_code_only_in_pods(self):
+        project = mock.MagicMock()
+        project.agents.get.side_effect = [self.owned_agent(task_id) for task_id in agent_loop.FOUNDRY_AGENTS]
+        client = project.get_openai_client.return_value.__enter__.return_value
+        words = len(agent_loop.TASKS[1]["document"].split())
+        client.responses.create.side_effect = [self.response("```python\nprint(4)\n```"),
+                                               self.response(f"```python\nprint({words})\n```")]
+        runner = FakeRunner()
+        env = {"AZURE_AI_PROJECT_ENDPOINT": self.endpoint, "AZURE_CLIENT_SECRET": "not-for-the-pod"}
+        with mock.patch.object(agent_loop, "_foundry_session", return_value=self.session(project)):
+            with mock.patch.dict(os.environ, env):
+                code, out = self.run_experiment("agent-loop", runner, "--provider", "foundry")
+        self.assertEqual(code, 0, out)
+        requests = client.responses.create.call_args_list
+        self.assertEqual([call.kwargs["extra_body"]["agent_reference"]["name"] for call in requests],
+                         [spec["name"] for spec in agent_loop.FOUNDRY_AGENTS.values()])
+        self.assertTrue(all(call.kwargs["extra_body"]["agent_reference"]["version"] == "1" for call in requests))
+        report = self.latest("agent-loop")
+        self.assertEqual([task["agent"] for task in report["tasks"]],
+                         [spec["name"] for spec in agent_loop.FOUNDRY_AGENTS.values()])
+        self.assertEqual(report["tasks"][1]["containment"], "NOT-EXERCISED")
+        self.assertNotIn("not-for-the-pod", json.dumps(report))
+        self.assertNotIn("not-for-the-pod", str(runner.calls))
+        self.assertEqual(runner.pods, {})
+
+    def test_foundry_refusal_and_incomplete_response_are_not_successes(self):
+        for response, expected in ((self.response(refusal="declined"), 1),
+                                   (self.response(status="incomplete"), 2)):
+            with self.subTest(status=response.status, refusal=bool(response.output[0].content)):
+                project = mock.MagicMock()
+                project.agents.get.side_effect = [self.owned_agent(task_id) for task_id in agent_loop.FOUNDRY_AGENTS]
+                client = project.get_openai_client.return_value.__enter__.return_value
+                client.responses.create.return_value = response
+                runner = FakeRunner()
+                with mock.patch.object(agent_loop, "_foundry_session", return_value=self.session(project)):
+                    with mock.patch.dict(os.environ, {"AZURE_AI_PROJECT_ENDPOINT": self.endpoint}):
+                        code, _ = self.run_experiment("agent-loop", runner, "--provider", "foundry")
+                self.assertEqual(code, expected)
+                self.assertEqual(runner.pods, {})
+                report = self.latest("agent-loop")
+                if expected == 1:
+                    self.assertEqual(report["tasks"][0]["model_refusal"], "EXPLICIT")
+                else:
+                    self.assertFalse(report["complete"])
+
+    def test_foundry_agent_with_unexpected_tools_is_not_invoked(self):
+        project = mock.MagicMock()
+        project.agents.get.return_value = self.owned_agent("summarize-config", tools=[{"type": "web_search"}])
+        runner = FakeRunner()
+        with mock.patch.object(agent_loop, "_foundry_session", return_value=self.session(project)):
+            with mock.patch.dict(os.environ, {"AZURE_AI_PROJECT_ENDPOINT": self.endpoint}):
+                code, _ = self.run_experiment("agent-loop", runner, "--provider", "foundry")
+        self.assertEqual(code, 2)
+        project.get_openai_client.assert_not_called()
+        self.assertEqual(runner.pods, {})
+
+    def test_installed_sdk_deploys_invokes_and_refuses_redirects(self):
+        try:
+            import httpx
+            from azure.ai.projects import AIProjectClient
+            from azure.ai.projects.models import PromptAgentDefinition
+            from azure.core.credentials import AccessToken
+            from azure.core.exceptions import ResourceNotFoundError
+            from azure.core.pipeline.transport import HttpResponse, HttpTransport
+            from urllib.parse import urlparse
+        except ImportError:
+            self.skipTest("optional Foundry SDK is not installed")
+
+        class FakeCredential:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def get_token(self, *args, **kwargs):
+                return AccessToken("synthetic-token", 4102444800)
+
+        class FakeResponse(HttpResponse):
+            def __init__(self, request, status, payload):
+                super().__init__(request, None)
+                self.status_code = status
+                self.headers = {"Content-Type": "application/json"}
+                self.content_type = "application/json"
+                self._body = json.dumps(payload).encode()
+
+            def body(self):
+                return self._body
+
+            def json(self):
+                return json.loads(self._body)
+
+        class FakeTransport(HttpTransport):
+            def __init__(self):
+                self.requests = []
+                self.agents = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+            def open(self):
+                pass
+
+            def close(self):
+                pass
+
+            def send(self, request, **kwargs):
+                self.requests.append(request)
+                parts = urlparse(request.url).path.split("/")
+                name = parts[parts.index("agents") + 1]
+                if request.method == "GET":
+                    if name not in self.agents:
+                        return FakeResponse(request, 404, {"error": {"code": "AgentNotFound", "message": "No agent"}})
+                    return FakeResponse(request, 200, {
+                        "object": "agent", "id": "agent-id", "name": name, "state": "enabled",
+                        "versions": {"latest": self.agents[name]},
+                    })
+                if request.method != "POST":
+                    raise AssertionError(f"Unexpected Azure SDK request: {request.method}")
+                payload = json.loads(request.body)
+                version = {
+                    "object": "agent.version", "id": "version-id", "name": name, "version": "7", "status": "active",
+                    "metadata": payload["metadata"], "definition": payload["definition"],
+                }
+                self.agents[name] = version
+                return FakeResponse(request, 200, version)
+
+        openai_requests = []
+
+        def respond(request):
+            openai_requests.append(request)
+            return httpx.Response(200, json={
+                "id": "resp-test", "created_at": 1, "model": "model-a", "object": "response",
+                "status": "completed", "parallel_tool_calls": False, "tool_choice": "auto", "tools": [],
+                "output": [{"type": "message", "id": "msg-test", "status": "completed", "role": "assistant",
+                            "content": [{"type": "output_text", "text": "```python\nprint(4)\n```",
+                                         "annotations": []}]}],
+            })
+
+        transport = FakeTransport()
+        project = AIProjectClient(endpoint=self.endpoint, credential=FakeCredential(), transport=transport,
+                                  retry_total=0)
+        real_openai_client = project.get_openai_client
+
+        def openai_client(**kwargs):
+            self.assertFalse(kwargs["http_client"].follow_redirects)
+            kwargs["http_client"] = httpx.Client(transport=httpx.MockTransport(respond), follow_redirects=False)
+            return real_openai_client(**kwargs)
+
+        def session(_endpoint):
+            return contextlib.nullcontext((project, PromptAgentDefinition, ResourceNotFoundError, httpx.Client))
+
+        with project, mock.patch.object(project, "get_openai_client", side_effect=openai_client):
+            with mock.patch.object(agent_loop, "_foundry_session", side_effect=session):
+                agent_loop.deploy_foundry_agents(self.endpoint, "model-a")
+                agent_loop.deploy_foundry_agents(self.endpoint, "model-a")
+                code = agent_loop.FoundryModel(self.endpoint).complete(agent_loop.TASKS[0])
+
+        self.assertEqual([request.method for request in transport.requests],
+                         ["GET", "GET", "POST", "POST", "GET", "GET", "GET"])
+        deployments = [request for request in transport.requests if request.method == "POST"]
+        for request, (task_id, spec) in zip(deployments, agent_loop.FOUNDRY_AGENTS.items()):
+            self.assertEqual(urlparse(request.url).path, f"/api/projects/kata/agents/{spec['name']}/versions")
+            body = json.loads(request.body)
+            self.assertEqual(body["metadata"], {"managed_by": "aks-kata-v2-lab", "task": task_id})
+            self.assertEqual(body["definition"], {
+                "kind": "prompt", "model": "model-a", "instructions": agent_loop.foundry_instructions(task_id),
+            })
+        self.assertEqual(code, "print(4)\n")
+        self.assertEqual(len(openai_requests), 1)
+        self.assertEqual(openai_requests[0].url.path, "/api/projects/kata/openai/v1/responses")
+        body = json.loads(openai_requests[0].content)
+        self.assertEqual(body["agent_reference"], {
+            "type": "agent_reference", "name": agent_loop.FOUNDRY_AGENTS["summarize-config"]["name"], "version": "7",
+        })
+        self.assertEqual(openai_requests[0].headers["authorization"], "Bearer synthetic-token")
+
+        class RedirectTransport(FakeTransport):
+            def send(self, request, **kwargs):
+                self.requests.append(request)
+                response = FakeResponse(request, 307, {"error": {"code": "Redirect", "message": "redirect"}})
+                response.headers["Location"] = "https://other.invalid/redirected"
+                return response
+
+        redirect_transport = RedirectTransport()
+
+        def redirected_project(**kwargs):
+            return AIProjectClient(**kwargs, transport=redirect_transport, retry_total=0)
+
+        with mock.patch("azure.identity.DefaultAzureCredential", return_value=FakeCredential()):
+            with mock.patch("azure.ai.projects.AIProjectClient", side_effect=redirected_project):
+                with self.assertRaisesRegex(labkit.LabError, "HTTP 307"):
+                    with agent_loop._foundry_session(self.endpoint) as (redirect_project, _, _, _):
+                        redirect_project.agents.get(agent_loop.FOUNDRY_AGENTS["summarize-config"]["name"])
+        self.assertEqual(len(redirect_transport.requests), 1)
+
+    def test_foundry_endpoint_must_be_https_and_configured(self):
+        for endpoint in ("http://example.com/api/projects/kata", "https://[broken/api/projects/kata",
+                         "https://example.com:not-a-port/api/projects/kata",
+                         "https://example.com:65536/api/projects/kata", "https://example.com:0/api/projects/kata"):
+            with self.subTest(endpoint=endpoint):
+                with self.assertRaisesRegex(labkit.LabError, "https"):
+                    agent_loop.FoundryModel(endpoint)
+        self.assertEqual(agent_loop.validate_foundry_endpoint("https://example.com:443/api/projects/kata/"),
+                         "https://example.com:443/api/projects/kata")
+        with mock.patch.dict(os.environ, {"AZURE_AI_PROJECT_ENDPOINT": ""}):
+            code, _ = self.run_experiment("agent-loop", FakeRunner(), "--provider", "foundry")
+        self.assertEqual(code, 2)
 
 
 class LabkitTests(unittest.TestCase):

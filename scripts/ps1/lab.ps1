@@ -27,7 +27,7 @@ param(
     [string] $Images = '',
     [ValidateRange(0, 2147483647)]
     [int] $Seed = 0,
-    [ValidateSet('stub', 'openai')]
+    [ValidateSet('stub', 'openai', 'foundry')]
     [string] $Provider = 'stub',
     [ValidateSet('safe', 'node')]
     [string] $Recovery = 'safe'
