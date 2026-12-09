@@ -30,7 +30,7 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
 Usage: bash scripts/bash/lab.sh ACTION [OPTIONS]
-Actions: preflight, doctor, deploy, configure, verify, run-demo, run-scenarios,
+Actions: preflight, doctor, deploy, preview, configure, verify, run-demo, run-scenarios,
          benchmark, compare, status, subscriptions, smoke, dashboard,
          security, isolation-boundaries, blast-radius, concurrency, memory, cold-repeat, capacity, agent-loop,
          paired-benchmark, performance-study, failure-recovery, stop, start, initialize-template, cleanup
@@ -81,7 +81,7 @@ while [[ $# -gt 0 ]]; do
 done
 case "$action" in
     help|--help|-h) usage; exit 0 ;;
-    preflight|doctor|deploy|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|isolation-boundaries|blast-radius|concurrency|memory|cold-repeat|paired-benchmark|performance-study|failure-recovery|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
+    preflight|doctor|deploy|preview|prepare-provision|configure|verify|run-demo|run-scenarios|benchmark|compare|status|subscriptions|smoke|dashboard|security|isolation-boundaries|blast-radius|concurrency|memory|cold-repeat|paired-benchmark|performance-study|failure-recovery|capacity|agent-loop|stop|start|initialize-template|cleanup|guard-down|finalize-cleanup) ;;
     *) die "Unknown action: $action" ;;
 esac
 [[ "$provider" == stub || "$provider" == openai || "$provider" == foundry ]] || die 'Provider must be stub, openai or foundry.'
@@ -139,6 +139,7 @@ location="$(jq -er .Location <<< "$config")"
 pool="$(jq -er .KataPool <<< "$config")"
 namespace="$(jq -er .Namespace <<< "$config")"
 vm_size="$(jq -er .VmSize <<< "$config")"
+system_vm_size="$(jq -er .SystemVmSize <<< "$config")"
 version="$(jq -r .KubernetesVersion <<< "$config")"
 authorized_ip_ranges_json='[]'
 subscription=''
@@ -265,8 +266,12 @@ preflight() {
         length == 1 and (.[0] | ([.restrictions[] | select(.type == "Location")] | length == 0) and
         ([.capabilities[] | select(.name == "HyperVGenerations" and (.value | contains("V2")))] | length == 1))' \
         <<< "$skus" >/dev/null || die 'VM size unavailable/restricted or does not support generation 2.'
+    skus="$(az_cli vm list-skus --location "$location" --size "$system_vm_size" --all -o json)"
+    jq -e --arg size "$system_vm_size" '[.[] | select(.name == $size and .resourceType == "virtualMachines")] |
+        length == 1 and ([.[0].restrictions[] | select(.type == "Location")] | length == 0)' \
+        <<< "$skus" >/dev/null || die 'System VM size unavailable or restricted in the selected region.'
     printf 'Subscription: %s; region: %s; Kubernetes: %s\n' "$(jq -r .name <<< "$account")" "$location" "$version"
-    printf 'Two %s nodes are billable. Check quota, nested virtualization, and regional Kata image rollout.\n' "$vm_size"
+    printf 'System node %s and Kata node %s are billable. Check quota, nested virtualization, and regional Kata image rollout.\n' "$system_vm_size" "$vm_size"
 }
 public_ipv4() {
     command -v curl >/dev/null || return 1
@@ -281,7 +286,7 @@ check() {
     [[ "$1" != FAIL ]] || doctor_failed=true
 }
 doctor() {
-    local tool cli current account versions stable sku need_cores usage regional family_left ranges
+    local tool cli current account versions stable sku system_sku system_cores system_family need_cores kata_cores family_needed usage regional family_left system_family_left ranges
     for tool in azd kubectl; do
         if command -v "$tool" >/dev/null; then check PASS "tool $tool" installed; else check FAIL "tool $tool" 'not installed'; fi
     done
@@ -321,19 +326,39 @@ doctor() {
         ([.capabilities[] | select(.name == "HyperVGenerations" and (.value | contains("V2")))] | length == 1))' \
         <<< "$sku" >/dev/null; then
         check PASS 'vm size' "$vm_size available with generation 2 in $location"
-        need_cores="$(jq -r --arg size "$vm_size" '[.[] | select(.name == $size)][0] |
-            ([.capabilities[] | select(.name == "vCPUs") | .value | tonumber][0] // 0) * 2' <<< "$sku")"
+        system_sku="$(az_cli vm list-skus --location "$location" --size "$system_vm_size" --all -o json)" ||
+            { check FAIL 'system vm size' "cannot query $system_vm_size in $location"; return; }
+        if ! jq -e --arg size "$system_vm_size" '[.[] | select(.name == $size and .resourceType == "virtualMachines")] |
+            length == 1 and ([.[0].restrictions[] | select(.type == "Location")] | length == 0)' <<< "$system_sku" >/dev/null; then
+            check FAIL 'system vm size' "$system_vm_size unavailable or restricted in $location"
+            return
+        fi
+        check PASS 'system vm size' "$system_vm_size available in $location"
+        kata_cores="$(jq -r --arg size "$vm_size" '[.[] | select(.name == $size)][0] |
+            [.capabilities[] | select(.name == "vCPUs") | .value | tonumber][0] // 0' <<< "$sku")"
+        system_cores="$(jq -r --arg size "$system_vm_size" '[.[] | select(.name == $size)][0] |
+            [.capabilities[] | select(.name == "vCPUs") | .value | tonumber][0] // 0' <<< "$system_sku")"
+        need_cores=$((kata_cores + system_cores))
         family="$(jq -r --arg size "$vm_size" '[.[] | select(.name == $size)][0].family // empty' <<< "$sku")"
-        if (( need_cores > 0 )) && usage="$(az_cli vm list-usage --location "$location" -o json 2>&1)"; then
+        system_family="$(jq -r --arg size "$system_vm_size" '[.[] | select(.name == $size)][0].family // empty' <<< "$system_sku")"
+        family_needed="$kata_cores"
+        if [[ "$family" == "$system_family" ]]; then family_needed="$need_cores"; fi
+        if (( kata_cores > 0 && system_cores > 0 )) && usage="$(az_cli vm list-usage --location "$location" -o json 2>&1)"; then
             regional="$(jq -r '[.[] | select(.name.value == "cores")][0] | (.limit | tonumber) - (.currentValue | tonumber)' <<< "$usage")"
             family_left="$(jq -r --arg family "$family" '[.[] | select((.name.value | ascii_downcase) == ($family | ascii_downcase))][0] |
                 if . == null then "unknown" else (.limit | tonumber) - (.currentValue | tonumber) end' <<< "$usage")"
             if (( regional < need_cores )); then
                 check FAIL 'regional vCPU quota' "$regional free, $need_cores needed"
-            elif [[ "$family_left" != unknown ]] && (( family_left < need_cores )); then
-                check FAIL 'family vCPU quota' "$family_left free of $family, $need_cores needed"
+            elif [[ "$family_left" != unknown ]] && (( family_left < family_needed )); then
+                check FAIL 'family vCPU quota' "$family_left free of $family; insufficient for the configured nodes"
             else
-                check PASS 'vCPU quota' "$need_cores needed; regional $regional free, family ${family_left} free"
+                system_family_left="$(jq -r --arg family "$system_family" '[.[] | select((.name.value | ascii_downcase) == ($family | ascii_downcase))][0] |
+                    if . == null then "unknown" else (.limit | tonumber) - (.currentValue | tonumber) end' <<< "$usage")"
+                if [[ "$family" != "$system_family" && "$system_family_left" != unknown ]] && (( system_family_left < system_cores )); then
+                    check FAIL 'family vCPU quota' "$system_family_left free of $system_family; $system_cores needed"
+                else
+                    check PASS 'vCPU quota' "$need_cores needed; regional $regional free, family ${family_left} free"
+                fi
             fi
         else
             check WARN 'vCPU quota' 'could not read usage; check it in the portal'
@@ -474,7 +499,7 @@ print("Client-observed time includes kubectl process overhead in both modes. Thi
 PY
 }
 
-case "$action" in preflight|doctor|deploy|prepare-provision|subscriptions|compare|dashboard|capacity) ;; *) read_state ;; esac
+case "$action" in preflight|doctor|deploy|preview|prepare-provision|subscriptions|compare|dashboard|capacity) ;; *) read_state ;; esac
 case "$action" in
     verify|run-demo|run-scenarios|benchmark|smoke|security|isolation-boundaries|concurrency|memory|agent-loop) approve 'Replace disposable lab pods and run the exercise?' ;;
 esac
@@ -490,6 +515,10 @@ case "$action" in
     deploy)
         approve 'Run azd up to provision a billable AKS lab?'
         azd_cli up ;;
+    preview)
+        printf 'Preparing the azd environment first; this may register the Kata preview feature and update local state.\n'
+        azd_cli hooks run preprovision
+        azd_cli provision --preview ;;
     prepare-provision)
         [[ "$pool" == kata && "$namespace" == kata-lab ]] || die 'Keep KataPool=kata and Namespace=kata-lab.'
         authorized_ip_ranges_json="$(jq -ce '
@@ -544,6 +573,7 @@ for value in json.loads(sys.argv[1]):
         azd_cli env set KATA_CLUSTER_NAME "$cluster" --environment "$environment"
         azd_cli env set KATA_KUBERNETES_VERSION "$version" --environment "$environment"
         azd_cli env set KATA_VM_SIZE "$vm_size" --environment "$environment"
+        azd_cli env set KATA_SYSTEM_VM_SIZE "$system_vm_size" --environment "$environment"
         azd_cli env set KATA_API_SERVER_AUTHORIZED_IP_RANGES "$authorized_ip_ranges_json" --environment "$environment"
         azd_cli env set KATA_ALLOW_UNRESTRICTED_API_SERVER "$allow_unrestricted_api_server" --environment "$environment"
         azd_cli env set KATA_OWNERSHIP_TOKEN "$(jq -er .OwnershipToken <<< "$state")" --environment "$environment"

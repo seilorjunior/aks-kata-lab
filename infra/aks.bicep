@@ -2,6 +2,7 @@ param clusterName string
 param location string
 param kubernetesVersion string
 param vmSize string
+param systemVmSize string
 param tags object
 param apiServerAuthorizedIpRanges array = []
 @description('Monthly budget in the billing currency; empty or 0 disables the alert.')
@@ -83,7 +84,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2025-10-01' = {
       {
         name: 'system'
         count: 1
-        vmSize: vmSize
+        vmSize: systemVmSize
         osType: 'Linux'
         osSKU: 'AzureLinux'
         mode: 'System'

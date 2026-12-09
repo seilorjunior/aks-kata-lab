@@ -49,7 +49,7 @@ The Kata pool carries the taint `kata-lab=true:NoSchedule`, so only the lab's ow
 
 ## How much does it cost?
 
-The lab creates two `Standard_D4ads_v6` nodes (one system, one Kata) plus networking such as a load balancer and public IP. They continue to bill, even when idle, until you run `azd down`. The AKS Free tier does not make nodes or networking free. No prices are embedded in the lab scripts because they vary by region and change; the `Capacity` action reads the public retail list price. In the reference run, two nodes in `eastus2` came to about $0.46 per hour at list price (compute only; see [experiments.md](experiments.md#region-capacity-and-price)). Use the [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/) for your own estimate.
+The lab defaults to a `Standard_D2ads_v6` system node and a `Standard_D4ads_v6` Kata node, plus networking such as a load balancer and public IP. They continue to bill, even when idle, until you run `azd down`. The AKS Free tier does not make nodes or networking free. Prices vary by region and change; use the [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/) for your estimate. The older reference run used two `Standard_D4ads_v6` nodes.
 
 ## Is the dashboard safe to share?
 

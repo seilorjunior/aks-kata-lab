@@ -73,9 +73,9 @@ Your terminal (azd + Bicep, Azure CLI hooks + kubectl)
                  +-- Kata v2 microVM -> session B
 ```
 
-Default VM size: `Standard_D4ads_v6` for both nodes (8 regional/family vCPUs total). The Kata pool has a dedicated `NoSchedule` taint. Only matching lab pods and the explicitly opted-in initializer tolerate it.
+Default VM sizes: `Standard_D2ads_v6` for the system node and `Standard_D4ads_v6` for the Kata node (6 regional/family vCPUs total). The Kata pool has a dedicated `NoSchedule` taint. Only matching lab pods and the explicitly opted-in initializer tolerate it.
 
-**Day 0:** AKS Base SKU with manually managed pools, not Automatic/NAP, because v2 does not support NAP. Azure CNI Overlay conserves VNet addresses; Cilium enforces the lab's deny-all ingress/egress policy. The API endpoint remains public. Provisioning requires IPv4 CIDRs in `ApiServerAuthorizedIpRanges` unless you explicitly set `AllowUnrestrictedApiServer` to `true` (or `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` for one run). Do not use sensitive data; the allowlist is not a production security boundary.
+**Day 0:** AKS Base SKU with manually managed pools, not Automatic/NAP, because v2 does not support NAP. Azure CNI Overlay conserves VNet addresses; Cilium enforces the lab's deny-all ingress/egress policy. The lab's API endpoint defaults to public without an IP allowlist; authentication and authorization still apply. Do not use sensitive data.
 
 **Lab-only tradeoffs:** one node per pool, no availability-zone/SLA guarantee, and no paid observability add-ons. This minimizes the footprint but is not an HA or production blueprint. Cluster access uses the lab's generated kubeconfig (including sensitive credentials); it does not overwrite your default kubeconfig. Entra-only cluster access is not configured. OIDC and workload identity are enabled for future extensions, but this exercise uses neither Azure credentials nor service-account tokens inside pods.
 
@@ -118,7 +118,7 @@ az account list -o table
 bash scripts/bash/lab.sh preflight
 ```
 
-Edit the shared [lab.config.json](../lab.config.json) to choose unused resource-group/cluster names, VM size, and optionally a Kubernetes version (empty means newest stable >=1.34). Set `ApiServerAuthorizedIpRanges` to your public IPv4 network CIDRs, for example `["203.0.113.10/32"]` for one current public IP. The default empty list is rejected (`PrepareProvision` fails and `Doctor` reports `FAIL`) unless you explicitly set `AllowUnrestrictedApiServer` to `true`; for a one-off run, `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` is an explicit opt-in. The entry `"auto"` is replaced at provisioning time with this machine's public IPv4 `/32`, requested from `https://api.ipify.org` (override with `LAB_PUBLIC_IP_URL`); it needs internet access and discloses your address to that service, so it is never the default. Use network addresses (not arbitrary host addresses for wider CIDRs), and include every client egress IP that needs access or `kubectl` will be blocked. Update the list if your public IP changes, then rerun `azd provision` to apply it. The scripts reject malformed ranges and `0.0.0.0/0`. Both shells use this same JSON configuration and `.lab/state.json` schema. The location there is only for standalone `Preflight`; **the selected azd environment's `AZURE_LOCATION` controls provisioning**. `eastus2` is only a starting value, **not a guarantee of rollout or capacity**. Keep the namespace and Kata pool names unchanged unless updating manifests too.
+Edit the shared [lab.config.json](../lab.config.json) to choose unused resource-group/cluster names, VM size, and optionally a Kubernetes version (empty means newest stable >=1.34). To restrict API access by IP, set `AllowUnrestrictedApiServer` to `false` and set `ApiServerAuthorizedIpRanges` to your public IPv4 network CIDRs, for example `["203.0.113.10/32"]` for one current public IP. With unrestricted access disabled, an empty list is rejected (`PrepareProvision` fails and `Doctor` reports `FAIL`); `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` overrides that setting for one run. The entry `"auto"` is replaced at provisioning time with this machine's public IPv4 `/32`, requested from `https://api.ipify.org` (override with `LAB_PUBLIC_IP_URL`); it needs internet access and discloses your address to that service. Use network addresses (not arbitrary host addresses for wider CIDRs), and include every client egress IP that needs access or `kubectl` will be blocked. Update the list if your public IP changes, then rerun `azd provision` to apply it. The scripts reject malformed ranges and `0.0.0.0/0`. Both shells use this same JSON configuration and `.lab/state.json` schema. The location there is only for standalone `Preflight`; **the selected azd environment's `AZURE_LOCATION` controls provisioning**. `eastus2` is only a starting value, **not a guarantee of rollout or capacity**. Keep the namespace and Kata pool names unchanged unless updating manifests too.
 
 ### Script layout and Bash equivalents
 
@@ -359,7 +359,7 @@ limits, and exact commands are in [docs/experiments.md](experiments.md). Headlin
 | How many Kata pods fit a 4-vCPU node? | **3** (CPU-bound: 1 CPU and 2 GiB per guest). 6 requested: 3 Ready, 3 Pending. |
 | Memory per idle pod | runc 16 MiB, Kata v1 210 MiB, Kata v2 140 MiB (2 pods per runtime, metrics-server resolution; indicative). |
 | Is a template faster than a cold start? | Two **fresh** pools: cold medians 1.0 s and 2.0 s. Template: 1.0 s. Not distinguishable at 1 s resolution. |
-| What does it cost? | `Standard_D4ads_v6` at $0.228 per node-hour list price in `eastus2`; two nodes are about $0.46 per hour, roughly $330 a month, compute only. |
+| What does it cost? | The default system and Kata nodes total $0.342/hour at `eastus2` Linux pay-as-you-go list prices on 2026-12-08, compute only; other charges apply. |
 
 ```powershell
 .\scripts\ps1\lab.ps1 -Action Security        # sandbox policy

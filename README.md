@@ -30,10 +30,10 @@ The optional [Foundry agent integration](docs/experiments.md#foundry-prompt-agen
 ![Kata lab architecture: workstation, dedicated resource group, AKS system and Kata pools, microVMs and template initializer](docs/architecture.svg)
 
 - `azd` and Bicep create AKS Base SKU / Free tier with Azure CNI Overlay and Cilium.
-- One Azure Linux system node and one dedicated, tainted Kata node; both default to `Standard_D4ads_v6` (8 regional/family vCPUs total).
+- One Azure Linux system node defaults to `Standard_D2ads_v6` and the dedicated, tainted Kata node to `Standard_D4ads_v6` (6 regional/family vCPUs total). The Kata node keeps enough CPU for the three-pod isolation exercise.
 - Normal comparison pods use the host kernel; Kata sessions use microVMs with private memory-backed workspaces. Namespace policy denies sandbox ingress/egress.
 - Workloads run non-root with read-only roots and no service-account tokens. The optional template initializer is a **privileged host-root DaemonSet**.
-- The API endpoint is public but provisioning requires an IPv4 allowlist unless you explicitly set `AllowUnrestrictedApiServer` to `true` (or `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` for a one-off run). Kubeconfig contains sensitive credentials. One node per pool is not HA, and Kata alone does not supply authorization or approval controls.
+- The lab defaults to a public API endpoint without IP restrictions. Authentication and authorization still apply. Use this setting only for a disposable lab. Kubeconfig contains sensitive credentials. One node per pool is not HA, and Kata alone does not supply authorization or approval controls.
 
 [Full architecture and tradeoffs](docs/walkthrough.md#architecture-and-decisions). Do not use sensitive data or commit `.azure/` or `.lab/`.
 
@@ -48,7 +48,7 @@ Requirements were checked on **2026-12-04**. Recheck [official setup](https://le
 
 ## Quick start (creates billable resources)
 
-Run from the repository root. First edit [lab.config.json](lab.config.json) for unused resource-group/cluster names and your VM size; keep namespace/pool names unless updating manifests. Set `ApiServerAuthorizedIpRanges` to your public IPv4 CIDR(s), such as `["203.0.113.10/32"]`; `["auto"]` allows only this machine's detected public IPv4 (needs internet; the address is requested from `api.ipify.org`). The default empty list is rejected unless you explicitly set `AllowUnrestrictedApiServer` to `true`; for a one-off run, `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` is an explicit opt-in. Use one azd environment per workspace. **For an existing environment, select it instead of creating another.**
+Run from the repository root. [lab.config.json](lab.config.json) supplies default resource-group/cluster names and VM sizes; change the names if they are already in use, and keep namespace/pool names unless updating manifests. To restrict API access by IP, set `AllowUnrestrictedApiServer` to `false` and set `ApiServerAuthorizedIpRanges` to your public IPv4 CIDR(s), such as `["203.0.113.10/32"]`; `["auto"]` allows only this machine's detected public IPv4 (needs internet; the address is requested from `api.ipify.org`). Use one azd environment per workspace. **For an existing environment, select it instead of creating another.**
 
 PowerShell:
 
@@ -87,6 +87,8 @@ azd down
 
 Stop if any command fails; inspect the error before proceeding. `eastus2` is a starting value, not an availability guarantee. Set subscription/location explicitly before provisioning. `Doctor` (a read-only preflight with PASS/WARN/FAIL lines for tools, CLI, Kubernetes, VM size, vCPU quota, preview registration and API exposure) does not reserve capacity; deployment can fail after creating billable resources. Do not mix Windows and WSL tools or kubeconfigs.
 
+For an ARM preview with the same prepared defaults, use `.\scripts\ps1\lab.ps1 -Action Preview` or `bash scripts/bash/lab.sh preview` instead of a bare `azd provision --preview`. Preparation asks for approval and may register the preview feature and write local state; it is **not read-only**, even though ARM preview does not provision the resources.
+
 `Smoke` runs isolation, five fixture checks, coding repair, sandbox-policy checks and a benchmark, producing `SMOKE PASSED` or `SMOKE FAILED` plus logs in `results/smoke-<timestamp>/`. It does **not** initialize the host template unless you request `-IncludeTemplate` / `--include-template`. Measure cold startup first; removing the initializer does not restore cold starts.
 
 For context errors or retries, use [configuration/preflight](docs/walkthrough.md#1-configure-and-preflight), [deployment and recovery](docs/walkthrough.md#2-deploy-costs-money), or the [10-minute start](docs/10-minute-start.md).
@@ -112,7 +114,7 @@ The quick-start dashboard command writes `results/dashboard.html` from the lates
 
 ## Costs and cleanup
 
-The **2026-12-04** reference price was $0.228 per node-hour in `eastus2`, about **$0.46/hour for two nodes**, compute only. Disks, load balancer, public IP and outbound traffic add charges; AKS Free tier does not make these free. Use the [pricing calculator](https://azure.microsoft.com/pricing/calculator/) for current prices.
+The **2026-12-08** public Linux pay-as-you-go prices in `eastus2` were $0.114/hour for `Standard_D2ads_v6` and $0.228/hour for `Standard_D4ads_v6`: approximately **$0.342/hour** for the two default nodes, compute only. Disks, load balancer, public IP and outbound traffic add charges; AKS Free tier does not make these free. Actual prices and availability vary. Use the [pricing calculator](https://azure.microsoft.com/pricing/calculator/) for current prices.
 
 `Stop` pauses compute billing; disks/IP still cost money. `azd down` deletes the **entire dedicated lab group** after ownership/environment checks and approval. Keep unrelated resources out. Verify deletion if interrupted; retain recovery state until deletion is confirmed. Preview registration and local results remain. [Cleanup and recovery details](docs/walkthrough.md#7-clean-up), [stop/start and budget alert](docs/experiments.md).
 
