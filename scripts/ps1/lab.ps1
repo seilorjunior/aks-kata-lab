@@ -2,7 +2,7 @@
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Preflight', 'Doctor', 'Deploy', 'PrepareProvision', 'Configure', 'Verify', 'RunDemo', 'RunScenarios',
+    [ValidateSet('Preflight', 'Doctor', 'Deploy', 'Preview', 'PrepareProvision', 'Configure', 'Verify', 'RunDemo', 'RunScenarios',
         'Benchmark', 'Compare', 'Status', 'Subscriptions', 'Smoke', 'Dashboard', 'Security', 'IsolationBoundaries', 'BlastRadius', 'Concurrency',
         'Memory', 'ColdRepeat', 'PairedBenchmark', 'PerformanceStudy', 'FailureRecovery', 'Capacity', 'AgentLoop', 'Stop', 'Start', 'InitializeTemplate', 'Cleanup', 'GuardDown',
         'FinalizeCleanup')]
@@ -142,7 +142,13 @@ function Get-Preflight {
         throw 'The VM size must support generation 2.'
     }
     Write-Host "Subscription: $($account.name); region: $($config.Location); Kubernetes: $version"
-    Write-Host "Two $($config.VmSize) nodes will be billed, plus networking/disks. Check regional and family vCPU quota."
+    $systemSkus = @((Invoke-Az @('vm', 'list-skus', '--location', $config.Location,
+        '--size', $config.SystemVmSize, '--all', '-o', 'json')) | ConvertFrom-Json |
+        Where-Object { $_.name -eq $config.SystemVmSize -and $_.resourceType -eq 'virtualMachines' })
+    if ($systemSkus.Count -ne 1 -or @($systemSkus[0].restrictions | Where-Object { $_.type -eq 'Location' }).Count -gt 0) {
+        throw "System VM size $($config.SystemVmSize) is unavailable or restricted in the selected region."
+    }
+    Write-Host "System node $($config.SystemVmSize) and Kata node $($config.VmSize) will be billed, plus networking/disks. Check regional and family vCPU quota."
     Write-Host 'Nested virtualization and the required node image must also be available; see README.'
     return @{ Subscription = $account.id; KubernetesVersion = $version }
 }
@@ -208,8 +214,15 @@ function Invoke-Doctor {
         $blocked = @($sku[0].restrictions | Where-Object { $_.type -eq 'Location' })
         if ($sku.Count -ne 1 -or $blocked.Count -gt 0 -or $generation.Count -ne 1) { throw 'unavailable' }
         Write-Check PASS 'vm size' "$size available with generation 2 in $location"
+        $systemSku = @((Invoke-Az @('vm', 'list-skus', '--location', $location, '--size', $config.SystemVmSize, '--all', '-o', 'json')) |
+            ConvertFrom-Json | Where-Object { $_.name -eq $config.SystemVmSize -and $_.resourceType -eq 'virtualMachines' })
+        if ($systemSku.Count -ne 1 -or @($systemSku[0].restrictions | Where-Object { $_.type -eq 'Location' }).Count -gt 0) {
+            throw 'system VM unavailable'
+        }
+        Write-Check PASS 'system vm size' "$($config.SystemVmSize) available in $location"
         $vcpu = @($sku[0].capabilities | Where-Object { $_.name -eq 'vCPUs' })
-        $needed = if ($vcpu.Count -eq 1) { 2 * [int]$vcpu[0].value } else { 0 }
+        $systemVcpu = @($systemSku[0].capabilities | Where-Object { $_.name -eq 'vCPUs' })
+        $needed = if ($vcpu.Count -eq 1 -and $systemVcpu.Count -eq 1) { [int]$vcpu[0].value + [int]$systemVcpu[0].value } else { 0 }
         try {
             if ($needed -eq 0) { throw 'unknown vCPU count' }
             $usage = @((Invoke-Az @('vm', 'list-usage', '--location', $location, '-o', 'json')) | ConvertFrom-Json)
@@ -218,8 +231,13 @@ function Invoke-Doctor {
             $familyRow = $usage | Where-Object { $_.name.value -ieq $sku[0].family } | Select-Object -First 1
             $familyFree = if ($null -ne $familyRow) { [int]$familyRow.limit - [int]$familyRow.currentValue } else { $null }
             if ($regional -lt $needed) { Write-Check FAIL 'regional vCPU quota' "$regional free, $needed needed" }
-            elseif ($null -ne $familyFree -and $familyFree -lt $needed) {
-                Write-Check FAIL 'family vCPU quota' "$familyFree free of $($sku[0].family), $needed needed"
+            elseif ($null -ne $familyFree -and $familyFree -lt $(if ($sku[0].family -eq $systemSku[0].family) { $needed } else { [int]$vcpu[0].value })) {
+                Write-Check FAIL 'family vCPU quota' "$familyFree free of $($sku[0].family); insufficient for the configured nodes"
+            }
+            elseif ($sku[0].family -ne $systemSku[0].family -and
+                ($systemFamilyRow = $usage | Where-Object { $_.name.value -ieq $systemSku[0].family } | Select-Object -First 1) -and
+                ([int]$systemFamilyRow.limit - [int]$systemFamilyRow.currentValue) -lt [int]$systemVcpu[0].value) {
+                Write-Check FAIL 'family vCPU quota' "Insufficient quota for $($systemSku[0].family)"
             }
             else {
                 $familyText = if ($null -ne $familyFree) { $familyFree } else { 'unknown' }
@@ -649,7 +667,7 @@ if ($Action -eq 'Subscriptions') {
 }
 
 if ($Action -ne 'Doctor') { Assert-Tools }
-if ($Action -notin @('Preflight', 'Doctor', 'Deploy', 'PrepareProvision')) { Read-State }
+if ($Action -notin @('Preflight', 'Doctor', 'Deploy', 'Preview', 'PrepareProvision')) { Read-State }
 if ($Action -in @('Verify', 'RunDemo', 'RunScenarios', 'Benchmark', 'Smoke', 'Security', 'IsolationBoundaries', 'Concurrency', 'Memory', 'AgentLoop')) {
     if (-not $PSCmdlet.ShouldProcess($namespace, 'Replace the disposable lab pods and run the selected exercise')) {
         return
@@ -671,6 +689,13 @@ switch ($Action) {
     'Deploy' {
         if ($PSCmdlet.ShouldProcess('azd environment', 'Run azd up to provision the billable AKS lab')) {
             Invoke-Azd @('up')
+        }
+    }
+    'Preview' {
+        if ($PSCmdlet.ShouldProcess('azd environment', 'Prepare the environment and preview the AKS deployment')) {
+            Write-Host 'Preparing the azd environment first; this may register the Kata preview feature and update local state.'
+            Invoke-Azd @('hooks', 'run', 'preprovision')
+            Invoke-Azd @('provision', '--preview')
         }
     }
     'PrepareProvision' {
@@ -726,6 +751,7 @@ switch ($Action) {
             KATA_CLUSTER_NAME = $config.ClusterName
             KATA_KUBERNETES_VERSION = $preflight.KubernetesVersion
             KATA_VM_SIZE = $config.VmSize
+            KATA_SYSTEM_VM_SIZE = $config.SystemVmSize
             KATA_API_SERVER_AUTHORIZED_IP_RANGES = $authorizedIpRangesJson
             KATA_ALLOW_UNRESTRICTED_API_SERVER = $allowUnrestrictedApiServer.ToString().ToLowerInvariant()
             KATA_OWNERSHIP_TOKEN = $script:state.OwnershipToken

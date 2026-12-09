@@ -6,8 +6,9 @@ param resourceGroupName string
 param clusterName string
 param kubernetesVersion string
 param vmSize string
+param systemVmSize string = 'Standard_D2ads_v6'
 param apiServerAuthorizedIpRangesJson string = '[]'
-param allowUnrestrictedApiServer bool = false
+param allowUnrestrictedApiServer string = ''
 @minLength(1)
 param ownershipToken string
 @description('Optional nonnegative monthly budget (number as text). Positive amounts require a contact email; empty or 0 disables the alert.')
@@ -43,7 +44,8 @@ var selectedFoundryCapacity = empty(foundryCapacity) ? 1 : int(foundryCapacity)
 var disableFoundryLocalAuth = toLower(foundryDisableLocalAuth) == 'true'
 var foundryAccountName = 'katafoundry${uniqueString(subscription().id, resourceGroupName)}'
 
-assert apiServerAccessConfigured = length(apiServerAuthorizedIpRanges) > 0 || allowUnrestrictedApiServer
+assert apiServerAccessConfigured = length(apiServerAuthorizedIpRanges) > 0 || toLower(allowUnrestrictedApiServer) == 'true'
+assert unrestrictedApiServerValid = empty(allowUnrestrictedApiServer) || contains(['true', 'false'], toLower(allowUnrestrictedApiServer))
 assert budgetAmountNonnegative = budgetLimit >= 0
 assert budgetEmailRequired = budgetLimit == 0 || !empty(budgetContactEmail)
 assert foundryEnabledValid = empty(foundryEnabled) || contains(['true', 'false'], toLower(foundryEnabled))
@@ -65,6 +67,7 @@ module aks './aks.bicep' = {
     location: location
     kubernetesVersion: kubernetesVersion
     vmSize: vmSize
+    systemVmSize: systemVmSize
     apiServerAuthorizedIpRanges: apiServerAuthorizedIpRanges
     tags: tags
     budgetAmount: budgetAmount

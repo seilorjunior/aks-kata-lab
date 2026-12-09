@@ -3,9 +3,10 @@
   "ClusterName": "aks-kata-v2-lab",
   "Location": "eastus2",
   "KubernetesVersion": "",
+  "SystemVmSize": "Standard_D2ads_v6",
   "VmSize": "Standard_D4ads_v6",
   "ApiServerAuthorizedIpRanges": [],
-  "AllowUnrestrictedApiServer": false,
+  "AllowUnrestrictedApiServer": true,
   "KataPool": "kata",
   "Namespace": "kata-lab"
 }

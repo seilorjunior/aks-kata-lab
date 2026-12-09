@@ -79,6 +79,7 @@ bash scripts/bash/lab.sh subscriptions --filter 'dev'
 - **Symptom:** a "preview" changed subscription state or local files.
 - **Cause:** `azd provision --preview` is an ARM preview, but it can still execute the mutating `preprovision` hook (subscription feature registration and local state changes).
 - **Fix:** do not treat it as read-only. Inspect [infra](../infra) and [azure.yaml](../azure.yaml) instead. PowerShell `-WhatIf` and Bash `--dry-run` only display an action; they do not run azd or hooks, and they are not a cloud readiness check.
+- **Prepared preview:** `.\scripts\ps1\lab.ps1 -Action Preview` or `bash scripts/bash/lab.sh preview` runs preprovision first so the ownership token and authorized IP range are populated. This preparation still requires approval and can register the feature and write local state.
 
 ## 10. Pods stay Pending
 
@@ -101,7 +102,7 @@ bash scripts/bash/lab.sh subscriptions --filter 'dev'
 ## 13. Quota, capacity, or region rollout failures
 
 - **Symptom:** deployment fails or the Kata pool does not come up; preflight or postprovision reports a quota, SKU, or image problem.
-- **Cause:** one or more of: not enough regional or `Standard_D4ads_v6` family vCPU quota (the lab needs 8 vCPUs, plus surge headroom); a VM size without nested virtualization support; the node image `202611.13.0` or later not yet rolled out in the chosen region. Preview availability varies by region.
+- **Cause:** one or more of: not enough regional or VM family vCPU quota (the defaults need 6 vCPUs, plus surge headroom); a Kata VM size without nested virtualization support; the node image `202611.13.0` or later not yet rolled out in the chosen region. Preview availability varies by region.
 - **Fix:** run `.\scripts\ps1\lab.ps1 -Action Doctor` (or `bash scripts/bash/lab.sh doctor`; `Preflight` is the shorter variant), which is read-only but does not reserve capacity. Request quota, change `AZURE_LOCATION` to a region with the required image (check the [Azure Linux rollout page](https://releases.aks.azure.com/AzureLinux)), or choose another supported VM size in [lab.config.json](../lab.config.json). Created resources remain billable until `azd down`.
 
 ## 14. The /workspace `sizeLimit` is not enforced in a Kata v2 guest

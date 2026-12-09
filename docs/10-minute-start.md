@@ -13,11 +13,11 @@ The commands below are about 10 minutes of your attention. `azd up` itself takes
 - `kubectl` (within one minor version of the cluster's API server)
 - Python 3 (3.10+)
 - PowerShell **7.2+** on Windows, or Bash with `jq` on Linux, macOS, or WSL
-- A non-production subscription where you can register preview features, create AKS clusters, and delete the lab resource group, with vCPU quota for two `Standard_D4ads_v6` nodes (8 vCPUs) in your region
+- A non-production subscription where you can register preview features, create AKS clusters, and delete the lab resource group, with vCPU quota for a `Standard_D2ads_v6` system node and `Standard_D4ads_v6` Kata node (6 vCPUs) in your region
 
 On Windows, `python3` may be the Microsoft Store stub that does not run; use `python` (see [known-issues.md](known-issues.md)). Do not mix Windows and WSL tools or kubeconfigs.
 
-The AKS API endpoint is public. Before provisioning, set `ApiServerAuthorizedIpRanges` in [lab.config.json](../lab.config.json) to your public IPv4 CIDR, for example `["203.0.113.10/32"]`. An empty list is rejected unless you explicitly set `AllowUnrestrictedApiServer` to `true`; use unrestricted access only for a disposable lab.
+The AKS API endpoint is public without IP restrictions by default; use this only for a disposable lab. To restrict it, set `AllowUnrestrictedApiServer` to `false` and `ApiServerAuthorizedIpRanges` to your public IPv4 CIDR, for example `["203.0.113.10/32"]`, in [lab.config.json](../lab.config.json).
 
 ## 2. Sign in
 

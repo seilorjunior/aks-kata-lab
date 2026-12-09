@@ -29,10 +29,10 @@ A [integração opcional com agentes Foundry](docs/experiments.md#foundry-prompt
 ![Arquitetura: estação de trabalho, grupo dedicado, pools de sistema e Kata no AKS, microVMs e inicializador de template](docs/architecture.svg)
 
 - `azd` e Bicep criam AKS Base SKU / nível Free, com Azure CNI Overlay e Cilium.
-- Um nó Azure Linux de sistema e um nó Kata dedicado com taint; ambos usam `Standard_D4ads_v6` por padrão (8 vCPUs de cota regional/família no total).
+- Um nó Azure Linux de sistema `Standard_D2ads_v6` e um nó Kata dedicado com taint `Standard_D4ads_v6` por padrão (6 vCPUs de cota regional/família no total). O nó Kata mantém capacidade para o exercício de isolamento com três pods.
 - Pods comuns usam o kernel do host; sessões Kata usam microVMs e áreas privadas em memória. A política do namespace bloqueia entrada/saída de rede.
 - Workloads sem root, raiz somente leitura e sem tokens de service account. O inicializador opcional é um **DaemonSet privilegiado como root no host**.
-- API pública; o provisionamento exige CIDRs IPv4 em `ApiServerAuthorizedIpRanges`, a menos que você defina explicitamente `AllowUnrestrictedApiServer` como `true` (ou `LAB_ALLOW_UNRESTRICTED_API_SERVER=1` para uma execução). O kubeconfig contém credenciais sensíveis. Um nó por pool não oferece alta disponibilidade. Kata não fornece autorização ou aprovação de aplicações.
+- A API do lab é pública e sem restrição de IP por padrão. Autenticação e autorização continuam obrigatórias. Use essa configuração apenas em um lab descartável. O kubeconfig contém credenciais sensíveis. Um nó por pool não oferece alta disponibilidade. Kata não fornece autorização ou aprovação de aplicações.
 
 [Arquitetura e escolhas completas (EN)](docs/walkthrough.md#architecture-and-decisions). Não use dados sensíveis nem versione `.azure/` ou `.lab/`.
 
@@ -47,7 +47,7 @@ Requisitos conferidos em **2026-12-04**. Confira novamente a [configuração ofi
 
 ## Início rápido (cria recursos com cobrança)
 
-Execute na raiz do repositório. Ajuste [lab.config.json](lab.config.json) para nomes de grupo/cluster ainda não usados e tamanho da VM; mantenha namespace/pool se não ajustar os manifests. Defina `ApiServerAuthorizedIpRanges` com CIDR(s) IPv4 público(s), por exemplo `["203.0.113.10/32"]`; `["auto"]` limita o acesso ao IPv4 público detectado nesta máquina. A lista vazia padrão é rejeitada, a menos que `AllowUnrestrictedApiServer` seja definido explicitamente como `true`; para uma execução, use `LAB_ALLOW_UNRESTRICTED_API_SERVER=1`. Use um ambiente azd por workspace. **Se já existe um ambiente, selecione-o em vez de criar outro.**
+Execute na raiz do repositório. [lab.config.json](lab.config.json) fornece nomes e tamanhos padrão; altere os nomes se já estiverem em uso e mantenha namespace/pool se não ajustar os manifests. Para restringir a API por IP, defina `AllowUnrestrictedApiServer` como `false` e preencha `ApiServerAuthorizedIpRanges` com CIDR(s) IPv4 público(s), por exemplo `["203.0.113.10/32"]`; `["auto"]` limita o acesso ao IPv4 público detectado nesta máquina por consulta a `api.ipify.org`. Use um ambiente azd por workspace. **Se já existe um ambiente, selecione-o em vez de criar outro.**
 
 PowerShell:
 
@@ -86,6 +86,8 @@ azd down
 
 Se um comando falhar, pare e investigue antes de continuar. `eastus2` é um ponto de partida, não garantia de disponibilidade. Defina assinatura/região antes de provisionar. `Doctor` (um preflight somente leitura com linhas PASS/WARN/FAIL para ferramentas, CLI, Kubernetes, tamanho de VM, cota de vCPU, registro do preview e exposição da API) não reserva capacidade; uma falha de implantação pode deixar recursos com cobrança. Não misture ferramentas/kubeconfigs do Windows com WSL; no Windows, use `python` se `python3` for o atalho da Microsoft Store.
 
+Para uma prévia ARM com os mesmos valores preparados, use `.\scripts\ps1\lab.ps1 -Action Preview` ou `bash scripts/bash/lab.sh preview` em vez de `azd provision --preview` diretamente. A preparação pede aprovação e pode registrar o recurso de preview e gravar estado local; **não é somente leitura**, embora a prévia ARM não crie recursos.
+
 O `Smoke` executa isolamento, cinco verificações dos dados de exemplo, correção de código, política do sandbox e benchmark. Termina em `SMOKE PASSED` ou `SMOKE FAILED`; logs em `results/smoke-<timestamp>/`. **Não** inicializa o template sem `-IncludeTemplate` / `--include-template`. Meça o frio primeiro: remover o inicializador não restaura partidas frias.
 
 Para contexto, erros ou retomadas, veja [início rápido PT](docs/walkthrough.pt-BR.md#teste-rápido-um-comando), [implantação/recuperação EN](docs/walkthrough.md#2-deploy-costs-money) e [guia de 10 minutos EN](docs/10-minute-start.md).
@@ -111,7 +113,7 @@ O comando do início rápido gera `results/dashboard.html` com os resultados loc
 
 ## Custo e limpeza
 
-Preço de referência em **2026-12-04**: US$ 0,228 por nó-hora em `eastus2`, cerca de **US$ 0,46/hora pelos dois nós**, só computação. Discos, balanceador, IP público e saída de rede cobram à parte. AKS Free não torna esses recursos gratuitos. Consulte a [calculadora](https://azure.microsoft.com/pricing/calculator/) para preços atuais.
+Preços públicos Linux sob demanda em **2026-12-08**, `eastus2`: US$ 0,114/hora para `Standard_D2ads_v6` e US$ 0,228/hora para `Standard_D4ads_v6`, totalizando **US$ 0,342/hora** nos dois nós padrão, só computação. Discos, balanceador, IP público e saída de rede cobram à parte. Preços e disponibilidade variam. Consulte a [calculadora](https://azure.microsoft.com/pricing/calculator/).
 
 `Stop` pausa a computação; discos/IP continuam cobrando. `azd down` apaga **todo o grupo dedicado**, após verificar propriedade/ambiente e pedir aprovação. Não inclua recursos de terceiros. Se houver interrupção, confira a exclusão e mantenha o estado de recuperação até confirmar. Registro de preview e resultados locais permanecem. [Limpeza PT](docs/walkthrough.pt-BR.md#7-limpar), [recuperação EN](docs/walkthrough.md#7-clean-up), [stop/start e orçamento EN](docs/experiments.md).
 

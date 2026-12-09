@@ -17,7 +17,7 @@ INPUT_HASHES = {
     "expected.json": "4b79c8f61073f28c8f8373668f3fd88df623440542093575d307c93d2432e0f3",
 }
 PAYLOAD_NAMES = {"dashboard.html", "sample-data.json", "verification-matrix.md", "README.txt"}
-SCHEMATIC_HASH = "bffbdb0bb599dab5ab42294eb7da46f92d1be5ce6ad812b56866861afa298c51"
+SCHEMATIC_HASH = "004a59794f17e6917fa6bfcb421d95f90976ec95c2ebb867654ac9b6c724146a"
 MATRIX = """# Verification matrix — OFFLINE SYNTHETIC SAMPLE
 
 No Azure operation or live cluster verification was performed by this release.

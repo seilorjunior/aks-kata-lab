@@ -2,6 +2,8 @@
 set -Eeuo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 for tool in jq python3; do command -v "$tool" >/dev/null || { echo "Install $tool." >&2; exit 1; }; done
+jq -e '.parameters.allowUnrestrictedApiServer.value == "${KATA_ALLOW_UNRESTRICTED_API_SERVER}"' \
+    "$root/infra/main.parameters.json" >/dev/null
 temporary_root="$root/.offline-bash-test-$$-$RANDOM"
 mkdir -- "$temporary_root"
 trap 'rm -rf -- "$temporary_root"' EXIT
@@ -43,7 +45,11 @@ az() {
         aks\ nodepool\ list\ *) printf 'Name    Runtime          Vm                 State\nsystem  None             Standard_D4ads_v6  Succeeded\nkata    KataVmIsolation  Standard_D4ads_v6  Succeeded\n' ;;
         aks\ get-versions\ *) echo '{"values":[{"version":"1.35.0"}]}' ;;
         vm\ list-skus\ *)
-            echo '[{"name":"Standard_D4ads_v6","resourceType":"virtualMachines","family":"standardDADSv6Family","restrictions":[],"capabilities":[{"name":"HyperVGenerations","value":"V2"},{"name":"vCPUs","value":"4"}]}]' ;;
+            if [[ "$*" == *'--size Standard_D2ads_v6 '* ]]; then
+                echo '[{"name":"Standard_D2ads_v6","resourceType":"virtualMachines","family":"standardDADSv6Family","restrictions":[],"capabilities":[{"name":"HyperVGenerations","value":"V2"},{"name":"vCPUs","value":"2"}]}]'
+            else
+                echo '[{"name":"Standard_D4ads_v6","resourceType":"virtualMachines","family":"standardDADSv6Family","restrictions":[],"capabilities":[{"name":"HyperVGenerations","value":"V2"},{"name":"vCPUs","value":"4"}]}]'
+            fi ;;
         vm\ list-usage\ *-o\ json*)
             jq -n --argjson free "${KATA_TEST_FREE_CORES:-100}" '[{name:{value:"cores"},currentValue:0,limit:$free},
                 {name:{value:"standardDADSv6Family"},currentValue:0,limit:$free}]' ;;
@@ -68,7 +74,7 @@ az() {
 azd() {
     printf 'azd %s\n' "$*" >> "$KATA_TEST_LOG"
     case "$*" in
-        --cwd\ *\ env\ set\ KATA_*|--cwd\ *\ env\ set\ AZURE_SUBSCRIPTION_ID\ *|--cwd\ *\ env\ set\ AZURE_LOCATION\ *|--cwd\ *\ up|--cwd\ *\ down\ --environment\ offline-env) ;;
+        --cwd\ *\ env\ set\ KATA_*|--cwd\ *\ env\ set\ AZURE_SUBSCRIPTION_ID\ *|--cwd\ *\ env\ set\ AZURE_LOCATION\ *|--cwd\ *\ up|--cwd\ *\ hooks\ run\ preprovision|--cwd\ *\ provision\ --preview|--cwd\ *\ down\ --environment\ offline-env) ;;
         *) echo "Unexpected azd command: $*" >&2; return 99 ;;
     esac
 }
@@ -154,6 +160,11 @@ expect_failure() {
 
 bash "$lab" deploy --dry-run
 [[ ! -s "$KATA_TEST_LOG" && ! -f "$temporary_root/.lab/state.json" ]]
+bash "$lab" preview
+[[ "$(grep -c '^azd ' "$KATA_TEST_LOG")" == 2 ]]
+sed -n '1p' "$KATA_TEST_LOG" | grep -q ' hooks run preprovision$'
+sed -n '2p' "$KATA_TEST_LOG" | grep -q ' provision --preview$'
+: > "$KATA_TEST_LOG"
 bash "$lab" preflight
 export KATA_TEST_CLI=2.79.0
 expect_failure '2.80.0' bash "$lab" preflight
@@ -190,12 +201,14 @@ mv -- "$temporary_root/lab.config.json.new" "$temporary_root/lab.config.json"
 expect_failure 'Doctor found blocking problems' bash "$lab" doctor
 doctor_out="$(LAB_ALLOW_UNRESTRICTED_API_SERVER=1 KATA_TEST_FEATURE=NotRegistered bash "$lab" doctor)"
 grep -q '^PASS vCPU quota' <<< "$doctor_out"
+grep -q '6 needed' <<< "$doctor_out"
 grep -q '^WARN preview feature' <<< "$doctor_out"
 grep -q '^WARN api server access.*explicit opt-in' <<< "$doctor_out"
 if grep -Eq '^az (feature register|provider register|group create)|^azd ' "$KATA_TEST_LOG"; then
     echo 'Doctor changed something.' >&2; exit 1
 fi
-KATA_TEST_FREE_CORES=4 expect_failure 'Doctor found blocking problems' bash "$lab" doctor
+LAB_ALLOW_UNRESTRICTED_API_SERVER=1 KATA_TEST_FREE_CORES=6 bash "$lab" doctor >/dev/null
+LAB_ALLOW_UNRESTRICTED_API_SERVER=1 KATA_TEST_FREE_CORES=5 expect_failure 'Doctor found blocking problems' bash "$lab" doctor
 KATA_TEST_CLI=2.79.0 expect_failure 'Doctor found blocking problems' bash "$lab" doctor
 while IFS= read -r test_case; do
     ranges="$(jq -c '.ranges' <<< "$test_case")"
@@ -254,7 +267,8 @@ bash "$lab" finalize-cleanup
 : > "$KATA_TEST_LOG"
 bash "$lab" prepare-provision --yes
 jq -e '.Location == "westus3" and .AzdEnvironment == "offline-env"' "$temporary_root/.lab/state.json" >/dev/null
-[[ "$(grep -c ' env set KATA_' "$KATA_TEST_LOG")" == 7 ]]
+[[ "$(grep -c ' env set KATA_' "$KATA_TEST_LOG")" == 8 ]]
+grep -q ' env set KATA_SYSTEM_VM_SIZE Standard_D2ads_v6 ' "$KATA_TEST_LOG"
 if grep -Eq '^az (aks create|aks nodepool add|group create)' "$KATA_TEST_LOG"; then
     echo 'Infrastructure was provisioned outside azd.' >&2; exit 1
 fi

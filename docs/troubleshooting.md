@@ -31,6 +31,28 @@ Done or stuck?
 +-- azd down ...................... deletes the whole dedicated group after ownership checks
 ```
 
+## Azure CLI extension permission errors on Windows
+
+If preparation fails with `WinError 5` while Azure CLI loads extension metadata
+(for example, `aigateway-1.0.0b34.dist-info`), the failure is local, before AKS
+provisioning. Use a separate extension directory for this lab without deleting
+the existing extension or changing its permissions:
+
+```powershell
+$env:AZURE_EXTENSION_DIR = Join-Path $env:LOCALAPPDATA 'aks-kata-lab\azure-cli-extensions'
+New-Item -ItemType Directory -Path $env:AZURE_EXTENSION_DIR -Force | Out-Null
+az account show --query state -o tsv
+.\scripts\ps1\lab.ps1 -Action Preview
+```
+
+Run these commands in the same terminal. The variable also applies to Azure CLI
+processes launched by azd hooks; it does not change your Azure login or select a
+different subscription. This directory does not include extensions from the
+original directory. Keep the variable set when running `azd up` in that terminal.
+Closing the terminal removes this session-only override. The preview preparation
+can register the Kata feature and update local state; it is not read-only.
+An azd update notification is separate from this extension permission failure.
+
 ## Cost levers
 
 | Lever | Effect |

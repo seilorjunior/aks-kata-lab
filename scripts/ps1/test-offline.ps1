@@ -4,6 +4,10 @@ Set-StrictMode -Version Latest
 $originalUnrestrictedApiOverride = $env:LAB_ALLOW_UNRESTRICTED_API_SERVER
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $entrypoint = Join-Path $root 'scripts\ps1\lab.ps1'
+$infraParameters = Get-Content -LiteralPath (Join-Path $root 'infra\main.parameters.json') -Raw | ConvertFrom-Json
+if ($infraParameters.parameters.allowUnrestrictedApiServer.value -ne '${KATA_ALLOW_UNRESTRICTED_API_SERVER}') {
+    throw 'The explicit API access override must be passed to Bicep.'
+}
 if (Test-Path (Join-Path $root '.lab\state.json')) {
     # A live lab exists here: run from a clean copy so its state, kubeconfig, and results are never touched.
     $copy = Join-Path $root ".offline-ps-suite-$([guid]::NewGuid())"
@@ -83,6 +87,9 @@ function az {
             return '{"values":[{"version":"' + $global:kataOffline.KubernetesVersion + '"}]}'
         }
         '^vm list-skus --location \S+ --size \S+ --all -o json --only-show-errors$' {
+            if ($command -match '--size Standard_D2ads_v6 ') {
+                return '[{"name":"Standard_D2ads_v6","resourceType":"virtualMachines","family":"standardDADSv6Family","restrictions":[],"capabilities":[{"name":"HyperVGenerations","value":"V2"},{"name":"vCPUs","value":"2"}]}]'
+            }
             return '[{"name":"Standard_D4ads_v6","resourceType":"virtualMachines","family":"standardDADSv6Family","restrictions":[],"capabilities":[{"name":"HyperVGenerations","value":"V1,V2"},{"name":"vCPUs","value":"4"}]}]'
         }
         '^feature show .* --only-show-errors$' { return $global:kataOffline.FeatureState }
@@ -209,7 +216,7 @@ function azd {
     if ($command -match ' env set (KATA_\S+|AZURE_SUBSCRIPTION_ID|AZURE_LOCATION) (\S+) --environment offline-env$') {
         return
     }
-    if ($command -match ' (up|down --environment offline-env)$') { return }
+    if ($command -match ' (up|down --environment offline-env|hooks run preprovision|provision --preview)$') { return }
     throw "Unexpected azd command in offline test: $command"
 }
 
@@ -222,6 +229,17 @@ function Expect-Failure {
 }
 
 & $entrypoint -Action Preflight | Out-Null
+$global:kataOffline.Commands.Clear()
+& $entrypoint -Action Preview -WhatIf
+if ($global:kataOffline.Commands | Where-Object { $_ -like 'azd *' }) {
+    throw 'Preview WhatIf must not run azd or hooks.'
+}
+& $entrypoint -Action Preview -Confirm:$false
+$previewCommands = @($global:kataOffline.Commands | Where-Object { $_ -like 'azd *' })
+if ($previewCommands.Count -ne 2 -or $previewCommands[0] -notlike '* hooks run preprovision' -or
+    $previewCommands[1] -notlike '* provision --preview') {
+    throw 'Preview must prepare the azd environment before invoking ARM preview.'
+}
 $global:kataOffline.Commands.Clear()
 & $entrypoint -Action Deploy -WhatIf | Out-Null
 if (Test-Path (Join-Path $root '.lab\state.json')) { throw 'WhatIf wrote deployment state.' }
@@ -241,16 +259,17 @@ $global:kataOffline.FailCommand = ''
 # Doctor is read-only: it reports PASS/WARN/FAIL and never registers, creates, or deletes anything.
 $global:kataOffline.Commands.Clear()
 $env:LAB_ALLOW_UNRESTRICTED_API_SERVER = $null
-Expect-Failure { & $entrypoint -Action Doctor 6>&1 | Out-Null } 'Doctor found blocking problems'
-$env:LAB_ALLOW_UNRESTRICTED_API_SERVER = '1'
 $doctorOutput = & $entrypoint -Action Doctor 6>&1 | Out-String
 foreach ($pattern in @('PASS vCPU quota', 'WARN preview feature', 'WARN api server access.*explicit opt-in')) {
     if ($doctorOutput -notmatch $pattern) { throw "Doctor output is missing '$pattern'." }
 }
+if ($doctorOutput -notmatch '6 needed') { throw 'Doctor must count both system and Kata node vCPUs.' }
 if ($global:kataOffline.Commands | Where-Object { $_ -match '^(feature|provider) register |^group create |^azd ' }) {
     throw 'Doctor changed something.'
 }
-$global:kataOffline.FreeCores = 4
+$global:kataOffline.FreeCores = 6
+& $entrypoint -Action Doctor 6>&1 | Out-Null
+$global:kataOffline.FreeCores = 5
 Expect-Failure { & $entrypoint -Action Doctor 6>&1 | Out-Null } 'Doctor found blocking problems'
 $global:kataOffline.FreeCores = 100
 $global:kataOffline.CliVersion = '2.79.0'
@@ -401,7 +420,10 @@ try {
         throw 'Preprovision did not use the selected azd context.'
     }
     $sets = @($global:kataOffline.Commands | Where-Object { $_ -like 'azd * env set *' })
-    if ($sets.Count -ne 7) { throw 'Preprovision must populate all seven Bicep-specific environment parameters.' }
+    if ($sets.Count -ne 8) { throw 'Preprovision must populate all eight Bicep-specific environment parameters.' }
+    if (-not ($sets | Where-Object { $_ -like '*env set KATA_SYSTEM_VM_SIZE Standard_D2ads_v6 *' })) {
+        throw 'Preprovision did not set the system VM size.'
+    }
     $registration = @($global:kataOffline.Commands | Where-Object { $_ -match '^feature register ' })
     if ($registration.Count -ne 1) { throw 'Preview registration was not requested.' }
     if ($global:kataOffline.Commands | Where-Object { $_ -match '^(aks create|aks nodepool add|group create)' }) {
