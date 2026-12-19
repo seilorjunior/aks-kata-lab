@@ -32,7 +32,7 @@ jobs:
           $findings | Format-Table -AutoSize
           if ($findings) { exit 1 }
       - name: Set up pinned Bicep CLI
-        uses: anthony-c-martin/setup-bicep@faf8170f496c10a2ea75977d2e77024131331404 # v1
+        uses: anthony-c-martin/setup-bicep@d4877ad1fef81092a42d9b5672427988fbc1168e # v1
         with:
           version: 0.45.6
       - name: Build Bicep
